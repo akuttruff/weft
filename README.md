@@ -361,11 +361,17 @@ shape LM Studio and Claude Desktop use, so an entry can be copied across:
   "mcpServers": {
     "deep-research": {
       "command": "/opt/homebrew/bin/node",
-      "args": ["/path/to/minimal-mcp-deep-research/dist/index.js"]
+      "args": ["/path/to/minimal-mcp-deep-research/dist/index.js"],
+      "env": { "BRAVE_SEARCH_API_KEY": "<your key>" }
     }
   }
 }
 ```
+
+deep-research searches only through official search APIs, within their
+terms, so its `web_search` and `research` need a
+[Brave Search API](https://brave.com/search/api/) or Tavily key in `env`.
+Its Wikipedia and page-reading tools work without one.
 
 `command`, `args`, `env` and `cwd` are understood. Weft starts every server
 over stdio when it starts, and the worker sees each tool as `server__tool`,
