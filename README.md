@@ -1,244 +1,306 @@
 # <img src="docs/icon.png" width="32" alt=""> Weft
 
-A coding agent for the terminal that runs local models in tandem through
-[LM Studio](https://lmstudio.ai). I built it in Rust in order to become better
-acquainted with the language.
+Weft is a coding agent for the terminal that runs several local models
+together through [LM Studio](https://lmstudio.ai). I built it in Rust to get
+to know the language better.
 
-- **The planner**, a dense model at medium reasoning effort, writes a plan
-  in two parts, what will change for you, which you approve, and the steps
-  for the worker, and later reviews the diff.
-- **The worker**, a fast mixture-of-experts model with thinking off, runs the
-  tool loop: reads, searches, edits, runs commands, follows the plan.
-- **The scout**, a small model, answers the other two's questions about where
-  things live, decides whether a task needs a plan, and writes the note a long
-  conversation is folded into.
+Weft splits the work between three models:
 
-Built on a Mac Studio with `qwen/qwen3.8-27b` as the planner,
-`qwen3.5-122b-a10b` as the worker and `qwen/qwen3.5-9b` as the scout. Any
-models LM Studio serves will do.
+- **The planner** is a dense model running at medium reasoning effort. It
+  writes a plan for each task and reviews the diff when the work is done. The
+  plan has two parts. The first describes what will change for you, which
+  you approve, and the second lists the steps for the worker.
+- **The worker** is a fast mixture-of-experts model with thinking turned off.
+  It runs the tool loop, which means reading and searching the code, making
+  edits, running commands, and following the plan.
+- **The scout** is a small model. It answers the other two models' questions
+  about where things live in the code, decides whether a task needs a plan,
+  and writes the summary a long conversation is condensed into.
+
+I built Weft on a Mac Studio, with `qwen/qwen3.8-27b` as the planner,
+`qwen3.5-122b-a10b` as the worker and `qwen/qwen3.5-9b` as the scout, but it
+works with any models LM Studio serves.
 
 ## In the terminal
 
 Weft draws an input box at the bottom of the terminal and writes the
-transcript above it, into the terminal's own scrollback, so it is still there
-when you leave. Here it is on a React + Node monitoring board, given "sort the
-monitor tiles so anything that's alerting or warning comes first in its
-group" (with `/plan`, so it plans whatever the task's size), five and a half
-minutes sped up:
+conversation above it, into the terminal's own scrollback, so it's still
+there after you quit.
+
+Here it is working on a React and Node monitoring dashboard. The task was
+"sort the monitor tiles so anything that's alerting or warning comes first in
+its group", given with `/plan` so that Weft plans it whatever its size. The
+recording covers five and a half minutes, sped up:
 
 ![Weft at work: the task typed, the plan approved, the edit, the tests, the checks, the review and the result card](docs/weft.gif)
 
-Each `⏺` line is a tool call with the first line of its result under it;
-looks asked for together run at once. An edit or a new file shows the code
-itself, removed lines in red and added lines in green, numbered as they sit
-in the file. The plan sits in a cyan gutter, and its steps and the tests its
-`Done when` asks for become the checklist, ticked off as the worker goes.
-When the worker is done, weft runs the project's checks itself, runs the new
-test again with the change taken out (it should fail, and did), then the
-reviewer reads the diff, looking around the code with read-only tools. Here
-the worker's first checklist left out the plan's tests and was refused, so it
-put them back and wrote one before the reviewer approved. Edits, new files
-and shell commands ask first, and one key answers. The whole run, as one
-image: [docs/weft.png](docs/weft.png).
+Here's what happens in the recording:
 
-The task ends with a result card: each `Done when` line with the test that
-covers it, and whether that test fails without the change:
+- Each `⏺` line is a tool call, with the first line of its result underneath.
+  Reads and searches asked for together run at the same time.
+- Edits and new files show the code itself, with removed lines in red and
+  added lines in green, numbered as they appear in the file.
+- The plan is marked by a cyan bar down its left side. Its steps, and the
+  tests its `Done when` section asks for, become a checklist that's ticked off
+  as the worker goes.
+- When the worker finishes, Weft runs the project's checks itself. Then it
+  runs the new test again with the change taken out, to confirm the test
+  fails without it (it did). Last, the reviewer reads the diff, looking around
+  the surrounding code with read-only tools.
+- In this run, the worker's first checklist left out the tests the plan asked
+  for. Weft refused it, so the worker put them back and wrote one before the
+  reviewer approved.
+- Edits, new files and shell commands ask for permission first, and a single
+  key answers.
+
+You can also see the whole run as [one image](docs/weft.png).
+
+Every task ends with a result card. It lists each `Done when` line with the
+test that covers it, and whether that test fails without the change:
 
 ![Weft's result card: plan complete, each Done when line with its test, checks passed, review approved](docs/result.png)
 
-Every plan waits for your word. It opens with what will change for you, in
-the app's terms, and any choices to confirm; the worker's file-by-file steps
-fold to one line, and `/steps` opens them:
+Each plan waits for your approval before work starts. It opens with what will
+change for you, described in terms of the app, and any choices for you to
+confirm. The worker's file-by-file steps are folded into one line, and
+`/steps` opens them:
 
 ![Weft waiting on a plan](docs/approval.png)
 
 **Keys**
 
-| Key | Does |
+| Key | What it does |
 |---|---|
-| enter | sends the task |
-| shift-tab | cycles how much weft asks: ask → edits auto → all auto → plan first |
-| ctrl-j, or `\` + enter | a newline |
-| ↑ ↓ | history |
-| esc | stops the task |
-| y / a / n | answers an approval: once, always this session, no |
-| ctrl-c twice | leaves |
+| enter | Sends the task |
+| shift-tab | Cycles how much Weft asks first, through ask → auto-approve edits → auto-approve everything → plan first |
+| ctrl-j, or `\` then enter | Adds a new line |
+| ↑ ↓ | Moves through your history |
+| esc | Stops the task |
+| y / a / n | Answers an approval with yes once, yes for the rest of the session, or no |
+| ctrl-c twice | Quits |
 
-The input box uses the Emacs keybindings bash and zsh use: ctrl-a and ctrl-e
-for the ends of the line, ctrl-k to cut to the end, alt-b and alt-f to move by
-a word, and so on.
+The input box uses the same Emacs-style shortcuts as bash and zsh. For
+example, ctrl-a and ctrl-e jump to the start and end of the line, ctrl-k cuts
+to the end, and alt-b and alt-f move by a word.
 
-**Commands** (`/` opens the menu)
+**Commands** (type `/` to open the menu)
 
-| Command | Does |
+| Command | What it does |
 |---|---|
-| `/plan <task>` | plans first and waits for your word on the plan |
-| `/go <task>` | straight to work, no plan |
-| `/accept` | edits and new files stop asking for the session; shell commands still ask |
-| `/undo` | puts back the files the last task changed |
-| `/compact` | folds the earlier tasks into a note now |
-| `/clear` | starts a fresh conversation |
-| `/resume` | lists this folder's earlier sessions; a number, or `/resume 2`, picks one up |
-| `/restart` | leaves and comes straight back to this session, on the installed build |
-| `/handoff` | compacts, then hands this session to `[handoff] command` in the same terminal |
-| `/think` | toggles the worker's thinking |
-| `/steps` | the worker's steps of the last plan, folded on the screen |
-| `/todos` | the worker's checklist; `/todos clear` empties it |
-| `/tasks` | this session's tasks and how each ended |
-| `/report` | the last task's result card again; `/report 2` for the second |
-| `/memory` | what weft has kept about this project |
-| `/cost` | tokens used this session |
-| `/mcp` | the MCP servers and their tools |
-| `/help`, `/quit` | |
+| `/plan <task>` | Plans first, then waits for you to approve the plan |
+| `/go <task>` | Starts work right away, without a plan |
+| `/accept` | Stops asking before edits and new files for the rest of the session; shell commands still ask |
+| `/undo` | Puts back the files the last task changed |
+| `/compact` | Condenses the earlier tasks into a summary now |
+| `/clear` | Starts a fresh conversation |
+| `/resume` | Lists this folder's earlier sessions; pick one by number, or with `/resume 2` |
+| `/restart` | Quits and reopens this session right away, on the installed build |
+| `/handoff` | Compacts, then hands this session to the `[handoff]` command in the same terminal |
+| `/think` | Turns the worker's thinking on or off |
+| `/steps` | Shows the worker's steps from the last plan, which are folded on screen |
+| `/todos` | Shows the worker's checklist; `/todos clear` empties it |
+| `/tasks` | Lists this session's tasks and how each one ended |
+| `/report` | Shows the last task's result card again; `/report 2` shows the second task's |
+| `/memory` | Shows what Weft remembers about this project |
+| `/cost` | Shows the tokens used this session |
+| `/mcp` | Lists the MCP servers and their tools |
+| `/help`, `/quit` | Shows help, or quits |
 
 ## How a task flows
 
-1. **Project note.** Every task opens with a few lines on the folder: its
-   path, stack and git state, the file tree three levels deep, your `WEFT.md`,
-   and what weft remembered from earlier tasks.
-2. **Triage.** The scout's small model (the worker, without one) is asked,
-   in one word, whether the task needs a plan. A question or a one-spot change goes straight to work; anything wider
-   is planned first. `/plan <task>` and `/go <task>` override it.
-3. **Plan.** The planner looks at the code with read-only tools, or asks the
-   scout, then writes a plan in two parts. The first is for you, in the app's
-   terms with no file names: what you asked for, in your words; what will
-   change for you; **choices to confirm**, where it read the request one way
-   of several or did something other than what you named (marked ⚠); how
-   the pieces fit together; and `## Done when`, what must work as you would
-   try it. The second, from `## Steps`, is for the worker: the files and
-   changes (naming the helpers nearby code already uses), the command that
-   verifies, and the pitfalls. When the change alters an idea the code holds
-   in more than one place (which day a week starts on, a unit, a format), the
-   plan adds `## Searched for`: the ways the code expresses it and where each
-   search found them, so the worker and the reviewer can check none is left
-   on the old idea. A plan that skips the first part is asked for
-   again, once; out of look-arounds, the planner writes from what it has.
-   The screen shows your part and folds the worker's to one line; `/steps`
-   opens it.
-4. **Work.** The plan's steps become the worker's checklist, shown as it
-   goes (`☒` done, `◼` under way, `☐` not started); the status line names the
-   step under way and the tool running now. The worker follows the plan with
-   the full tool set, runs the check, and reports what changed as `path:line`.
-   Each `## Done when` line becomes a `Test:` step: a test that drives it
-   through the path the user would take. The worker may rewrite the list,
-   but a new list that leaves out an open `Test:` or `Fix:` step is refused.
-   If the worker answers with steps still open, it is sent back, up to twice,
-   to finish them or say why it cannot.
-5. **Checks.** If files were touched and the project has a `verify` command
-   (see `[[project]]` below), weft runs it itself. A failure goes back to the
-   worker, thinking on, with the end of the output, up to three times.
-6. **Tests without the change.** A passing test can still prove nothing, so
-   before each review weft copies the project to a temporary folder, puts
-   the task's changed code (not its tests) back as it was, and runs the tests
-   the task added there. Each should fail. One that passes without the
-   change tests something that was already so, and the reviewer is told
-   which. Your working tree is never touched. The tests run with the
-   `[[project]]`'s `test` command, or one weft guesses: vitest or jest from
-   `package.json`, pytest, or `cargo test`. weft also lists every existing
-   assertion the task changed or took out, renames aside, so a check moved
-   off its edge to make it pass is seen.
-7. **Review.** If files were touched, by the edit tools or through `bash`
-   (git shows what changed), the planner model reads the diff, the checks'
-   result, the run without the change, the changed assertions, the task and
-   the plan. It may look past the diff with read-only tools, a few calls, and
-   goes through a list: failing checks; a test for each `Done when` line that
-   fails without the change; changed assertions the request does not call
-   for; new code using the helpers its neighbors use; and anything still
-   naming what was removed or working out the old idea by hand. It answers
-   `APPROVE` or `FIX`, names the test that covers each `Done when` line, and
-   lists its asks, which join the checklist. On `FIX` the worker goes again,
-   thinking on, the checks run again, and the reviewer reads the new diff;
-   earlier asks it does not make again are ticked off. Two rounds by
-   default: one fix pass; asks from the last round wait on the checklist for
-   "continue". An answer with no verdict line is asked for again, once, with
-   no tools; still none, and the review is called inconclusive: not
-   approved, and the worker is not sent after a guess.
+1. **Project summary.** Every task starts with a few lines about the folder,
+   covering its path, stack and git status, the file tree three levels deep,
+   your `WEFT.md`, and anything Weft remembers from earlier tasks.
+
+2. **Triage.** The scout's model (or the worker's, if there's no scout)
+   decides, in one word, whether the task needs a plan. A question or a change
+   in one spot goes straight to work, and anything broader is planned first. `/plan <task>` and `/go <task>` override the decision.
+
+3. **Plan.** The planner explores the code with read-only tools, or asks the
+   scout, and then writes a plan in two parts.
+
+   The first part is for you. It describes the change in terms of the app,
+   without file names, and covers:
+
+   - what you asked for, in your own words
+   - what will change for you
+   - **choices to confirm**, marked ⚠, wherever it chose one of several
+     readings of your request, or did something other than what you named
+   - how the pieces fit together
+   - `## Done when`, listing what must work when you try it yourself
+
+   The second part, starting at `## Steps`, is for the worker. It lists the
+   files to change and how, pointing to the helpers the nearby code already
+   uses, along with the command that verifies the change and any pitfalls.
+
+   Sometimes a change affects an idea the code holds in more than one place,
+   such as which day a week starts on, a unit, or a format. Then the plan adds
+   a `## Searched for` section listing the ways the code expresses that idea
+   and where each search found them, so the worker and the reviewer can check
+   that nothing is left on the old version.
+
+   If a plan leaves out the first part, Weft asks for it again, once. If the
+   planner runs out of look-arounds, it writes the plan from what it has. On
+   screen you see your part of the plan; the worker's part is folded into one
+   line, and `/steps` opens it.
+
+4. **Work.** The plan's steps become the worker's checklist, which updates as
+   it goes (`☒` done, `◼` in progress, `☐` not started). The status line shows
+   the current step and the tool running right now. The worker follows the
+   plan with the full set of tools, runs the check, and reports what it
+   changed as `path:line`.
+
+   Each `## Done when` line becomes a `Test:` step, which calls for a test that
+   exercises it the way a user would. The worker can rewrite its checklist, but Weft
+   refuses a new list that drops an open `Test:` or `Fix:` step. If the worker
+   says it's done while steps are still open, Weft sends it back, up to twice,
+   to finish them or explain why it can't.
+
+5. **Checks.** If any files changed and the project has a `verify` command
+   (see `[[project]]` below), Weft runs it. If the checks fail, the end of the
+   output goes back to the worker, with thinking turned on, up to three times.
+
+6. **Tests without the change.** A passing test doesn't always prove
+   anything. So before each review, Weft copies the project to a temporary
+   folder, puts the task's code changes back as they were (but keeps its
+   tests), and runs the tests the task added. Each one should fail. A test
+   that still passes is testing something that was already true, and Weft
+   tells the reviewer which one. Your working tree is never touched.
+
+   The tests run with the `[[project]]`'s `test` command. Without one, Weft
+   guesses from the project, choosing vitest or jest from `package.json`,
+   pytest, or `cargo test`. Weft also lists every existing assertion the task changed or
+   removed, setting renames aside, so you can see if a check was loosened to
+   make a test pass.
+
+7. **Review.** If any files changed, whether through the edit tools or
+   through `bash` (git shows what changed), the planner's model reviews the
+   work. It reads the diff, the results of the checks, the run without the
+   change, the changed assertions, the task and the plan. It can look beyond
+   the diff with a few read-only tool calls, and it checks for:
+
+   - failing checks
+   - a test for each `Done when` line, which fails without the change
+   - changed assertions the request doesn't call for
+   - new code that should use the helpers its neighbors use
+   - anything that still refers to something removed, or works out the old
+     idea by hand
+
+   It answers `APPROVE` or `FIX`, names the test that covers each `Done when`
+   line, and lists anything it wants changed, which joins the checklist. On
+   `FIX`, the worker tries again with thinking on, the checks run again, and
+   the reviewer reads the new diff. Earlier requests it doesn't repeat are
+   ticked off.
+
+   By default there are two review rounds, which allows one fix pass.
+   Requests from the last round wait on the checklist until you say
+   "continue". If the reviewer's answer has no verdict, Weft asks again once,
+   with no tools. If there's still no verdict, the review is marked
+   inconclusive. That means the work isn't approved, and the worker isn't
+   sent off to act on a guess.
+
 8. **Result.** The task ends with a card that says whether the plan is
-   complete. It is complete when no step is open, the checks pass, the
-   reviewer approved, and every `Done when` line has a test. Each `Done
-   when` line shows its test and how it did without the change (`✓` fails
-   without it, `⚠` passes anyway, `✗` no test). Under the line come the steps,
-   the checks, the review and the time; then anything to look at (a test
-   that passes without the change, an existing assertion changed), why it is
-   not complete, and the steps still open. The card is green when complete,
-   yellow when complete with something to look at, red when not. A task
-   that took a minute or more sends a notification with the card's
-   headline. `/tasks` lists the session's tasks with theirs, and `/report`
-   shows a card again; both come back with `/resume`.
+   complete. A plan is complete when no step is open, the checks pass, the
+   reviewer approved, and every `Done when` line has a test.
+
+   Each `Done when` line shows its test and how that test did without the
+   change. A `✓` means it failed without the change, `⚠` means it passed
+   anyway, and `✗` means there's no test. Below that come the steps, the checks, the review and the time
+   taken; then anything worth a look (such as a test that passes without the
+   change, or an existing assertion that changed), why the plan isn't
+   complete, and any steps still open.
+
+   The card is green when the plan is complete, yellow when it's complete
+   with something worth a look, and red when it isn't complete. A task that
+   took a minute or longer sends a notification with the card's headline.
+   `/tasks` lists the session's tasks with their cards, and `/report` shows a
+   card again; both still work after `/resume`.
 
 Tasks given one after another share the worker's conversation, so "now do the
-same for X" works. A task that reaches its cap of 120 tool rounds ends with
-a report of what is done and what is left, and "continue" picks it up. A task that stops early, by esc or by running out of
-room, keeps the steps it finished, closed with a line saying why, so the next
-task or a resume can carry on from them. The checklist lasts the session (and
-comes back with `/resume`): a task that ends with steps open lists them on
-its result card, and the next task is shown them, so "continue" picks up at
-the first open one.
+same for X" works.
 
-**Large work runs in rounds.** When the plan spans more than a few files,
-the planner adds a `## Tasks` section and the worker does them one at a time.
-When a round is done, its reads and edits are folded into a short note and
-the next round begins from that, so a big ask no longer piles up in one
-window. The review comes once at the end.
+A task stops after 120 tool rounds with a report of what's done and what's
+left, and "continue" picks it up from there. If a task stops early, because
+you pressed esc or it ran out of room, it keeps the steps it finished and
+closes with a note saying why, so the next task, or a resumed session, can
+carry on from them.
 
-**Every plan waits for your word.** Once the plan is on the screen, enter, or
-a typed "yes", lets the worker go; "no" or esc stops the task there; anything
-else you type is notes, and the planner writes the plan again with them in
-mind, up to three times. Your notes then travel with the task: the worker,
-the reviewer and the result card see them, and they outrank the task's first
-wording, so a change of mind ("no, the other way") is not reviewed back to
-the original. "continue" after a stall keeps them too. A line starting with `/` runs as a command (`/steps`,
-say) and the plan keeps waiting. A task given as `/go <task>` and the all-auto
-mode go straight on, as does `weft run` with no terminal to ask;
-`confirm = "never"` in the config goes straight on always.
+The checklist lasts the whole session, and comes back with `/resume`. If a
+task ends with steps still open, its result card lists them and the next task
+is shown them, so "continue" picks up at the first open step.
 
-**Undo.** `/undo` puts back the files the last task changed, and the task
-before that on a second `/undo`. Weft's own edits and new files are always
-covered. In a git repository, so is whatever a shell command changed: git
-keeps a copy of the tracked tree before each task (`git stash create`, which
-leaves the tree alone), and undo restores from it and removes files that
-appeared. Your own uncommitted edits from before the task survive. The worker
-is told on its next task.
+**Large work runs in rounds.** When a plan touches more than a few files, the
+planner adds a `## Tasks` section and the worker does the tasks one at a time.
+When a round is done, its reads and edits are condensed into a short summary,
+and the next round starts from that, so a big request doesn't pile up in one
+context window. The review comes once, at the end.
 
-**The scout.** Both the planner and the worker have a `scout` tool: one
-question about where something lives or how it fits together. A separate
-model run searches and reads the project and answers with paths, line numbers
-and a few sentences, never file contents. What it read stays in its own
-context and is thrown away, so the worker's window holds only the answer. The
-models call it themselves; it shows as one `⏺ Scout …` line. A small model
-suits it: a 9B answers in 5–15 seconds where the 122B takes 20–30. Small
-models sometimes cite a file they never opened, so the paths in every answer
-are checked against the folder and the scout is sent back once if one is
-missing.
+**Approving a plan.** Once the plan is on screen, press enter or type "yes" to
+let the worker start. Type "no" or press esc to stop the task there. Anything
+else you type counts as notes, and the planner rewrites the plan with them in
+mind, up to three times.
+
+Your notes then stay with the task. The worker, the reviewer and the result
+card all see them, and they take priority over the task's original wording,
+so if you change your mind ("no, the other way"), the reviewer won't hold the
+work to your first request. Saying "continue" after a stall keeps them too.
+
+A line starting with `/` runs as a command (`/steps`, for example) while the
+plan keeps waiting. A task given as `/go <task>` skips the wait, and so do
+the auto-approve-everything mode and `weft run` when there's no terminal to
+ask. With `confirm = "never"` in the config, plans never wait.
+
+**Undo.** `/undo` puts back the files the last task changed, and a second
+`/undo` does the same for the task before that. Weft's own edits and new
+files are always covered. In a git repository, changes made by shell
+commands are covered too. Before each task, git saves a copy of the tracked
+files (with
+`git stash create`, which leaves your working tree alone), and undo restores
+from it and removes any files that appeared. Uncommitted edits you made
+before the task are kept. The worker is told about the undo on its next task.
+
+**The scout.** The planner and the worker both have a `scout` tool for asking
+one question about where something lives or how it fits together. A separate
+model run searches and reads the project, then answers with paths, line
+numbers and a few sentences, never file contents. What it read stays in its
+own context and is thrown away, so the worker's context holds only the
+answer. The models decide when to call it, and it appears on screen as a
+single `⏺ Scout …` line.
+
+A small model suits the job, since a 9B answers in 5 to 15 seconds where the
+122B takes 20 to 30. Small models sometimes cite a file they never opened, so Weft
+checks every path in an answer against the folder, and sends the scout back
+once if one is missing.
 
 **The delegate.** The worker can hand a self-contained part of a task to a
-helper: a fresh worker on the same model, with the same tools and its own
-context. The helper's edits and shell commands show on the screen, indented
-under the `Delegate` line, and ask for approval like any other; only its
-report comes back to the worker that asked, so the files it read stay out of
-that context. The reviewer sees the helper's changes too, and an `a` given to
-either the worker or a helper holds for both. A helper cannot delegate in
+helper, which is a fresh worker on the same model, with the same tools and
+its own context. The helper's edits and shell commands appear on screen, indented
+under the `Delegate` line, and ask for approval like any others. Only its
+report goes back to the worker, so the files it read stay out of the worker's
+context. The reviewer sees the helper's changes too, and pressing `a` for
+either the worker or a helper applies to both. A helper can't delegate in
 turn.
 
 ## Two routes to one server
 
-LM Studio exposes reasoning-effort levels only for models whose template
-declares them. The 27B's does, so the planner uses the OpenAI-style
-`/v1/chat/completions` route and asks for `low`, `medium` or `xhigh`.
+LM Studio only exposes reasoning-effort levels for models whose chat template
+declares them. The 27B's template does, so the planner uses the OpenAI-style
+`/v1/chat/completions` route and asks for `low`, `medium` or `xhigh` effort.
 
-The 122B's template has only an on/off switch, and LM Studio does not expose
-it, so the worker uses the raw `/v1/completions` route: weft renders the
-prompt in Qwen's chat format itself, starts the assistant turn with an empty
-`<think></think>` block, and parses the `<tool_call>` XML the model writes. On
-a small task that is the difference between a few hundred and a few thousand
-generated tokens.
+The 122B's template only has an on/off switch for thinking, and LM Studio
+doesn't expose it. So the worker uses the raw `/v1/completions` route
+instead. Weft formats the prompt in Qwen's chat format itself, starts the
+assistant's turn with an empty `<think></think>` block, and parses the
+`<tool_call>` XML the model writes. On a small task, that's the difference
+between generating a few hundred tokens and a few thousand.
 
 ## Setup
 
 `weft init` writes a starter config, and a `WEFT.md` in the current folder,
-where they are missing. At startup weft checks that the configured models are
-loaded in LM Studio and says so if one is not. A misspelt key in the config is
-an error that names the key, not a silent default. The whole config:
+if they don't exist yet. At startup, Weft checks that the configured models
+are loaded in LM Studio and tells you if one isn't. A misspelled key in the
+config is an error that names the key, rather than being quietly replaced by
+a default. Here's the whole config:
 
 ```toml
 # ~/.config/weft/config.toml  (chmod 600; it holds the token)
@@ -297,50 +359,57 @@ notes = """
 
 ## Project notes and memory
 
-A `WEFT.md` in the project root is read at the start of every task and shown
-to the planner, the worker, the reviewer and the scout as your standing
-instructions: how the tests are run, what must never be done, how commits are
-written. `~/.config/weft/WEFT.md` does the same for every project, and a
-`[[project]]`'s `notes` in the config do it for one folder without a file in
-its repository. Keep them short; they are in every prompt.
+A `WEFT.md` in the project root holds your standing instructions, such as
+how the tests are run, what must never be done, and how commits are written. Weft reads
+it at the start of every task and shows it to the planner, the worker, the
+reviewer and the scout. `~/.config/weft/WEFT.md` does the same for every
+project, and a `[[project]]`'s `notes` in the config do it for one folder
+without adding a file to its repository. Keep them short, since they go into
+every prompt.
 
-What weft learns on its own goes through its `remember` tool into
-`~/.local/share/weft/memory/<folder>.md`, one fact per line: how the tests
-run, a convention, a trap it hit. The file is shown after your notes at the
-start of every task, in this session and the next. `/memory` prints it, and
-you can edit or delete lines as you like.
+What Weft learns on its own, it saves with its `remember` tool to
+`~/.local/share/weft/memory/<folder>.md`, one fact per line, such as how the
+tests run, a convention, or a trap it fell into. That file is shown after your notes
+at the start of every task, in this session and the next. `/memory` prints
+it, and you can edit or delete lines whenever you like.
 
 ## Approvals and hooks
 
-Edits, new files, shell commands and MCP tools ask first: `[y] once  [a]
-always this session  [n] no`. The terminal's bell rings when a question
-comes up, and a macOS notification follows if it is still waiting after 30
-seconds; a task that ran a minute or more sends one when it is done. The `[approve]` section of the config names
-what never asks: tools by name, and shell commands by their leading words.
-`cargo test` lets `cargo test --lib` through and not `cargo testx`; every
-part of a chain joined with `&&`, `&`, `;`, `|` or a newline has to match;
-and a command with a `$(…)`, a backtick or a `>` in it (`2>&1` aside)
-always asks, since a redirect can write over any file. The rules live in your
-config, never in the project, so a repository cannot grant itself permissions.
+Edits, new files, shell commands and MCP tools ask before they run, offering
+`[y] once  [a] always this session  [n] no`. The terminal's bell rings when a
+question comes up, and a macOS notification follows if it's still waiting
+after 30 seconds. A task that ran for a minute or longer also sends a
+notification when it's done.
 
-Hooks are shell commands of yours that weft runs at set moments. `after_edit`
-runs after every edit or new file with `WEFT_PATH` set, and what it prints
-goes to the model with the tool result, so a formatter's changes or a linter's
-complaint reach the worker at once. `before_bash` runs before every shell
-command with `WEFT_COMMAND` set; a non-zero exit stops the command, and what
-the hook printed is the reason the worker sees. `after_task` runs when a task
-ends with `WEFT_TOUCHED` listing the files it changed, and its output is shown
-on the screen.
+The `[approve]` section of the config lists what never needs to ask, naming
+tools directly and shell commands by their first words. `cargo test` lets
+`cargo test --lib` through, but not `cargo testx`. In a chain joined with
+`&&`, `&`, `;`, `|` or a newline, every part has to match. A command with a
+`$(…)`, a backtick or a `>` in it (other than `2>&1`) always asks, since a
+redirect can write over any file. These rules live in your config, never in
+the project, so a repository can't grant itself permissions.
+
+Hooks are your own shell commands, which Weft runs at set moments:
+
+- `after_edit` runs after every edit or new file, with `WEFT_PATH` set. What
+  it prints goes to the model along with the tool result, so a formatter's
+  changes or a linter's complaints reach the worker right away.
+- `before_bash` runs before every shell command, with `WEFT_COMMAND` set. A
+  non-zero exit stops the command, and what the hook printed is the reason
+  the worker sees.
+- `after_task` runs when a task ends, with `WEFT_TOUCHED` listing the files
+  it changed. Its output is shown on screen.
 
 ## Custom commands
 
-A Markdown file in `.weft/commands/` is a command: `.weft/commands/review.md`
-is `/review` in the menu, and the file is the task. `~/.config/weft/commands/`
-holds the ones you want in every project; a project file wins on the same
-name. Header lines before the first blank line may set a `description` for
-the menu and a `mode` (`plan`, `go` or `auto`). `$ARGUMENTS` in the body
-stands for whatever follows the command; without it, the arguments are
-appended.
+Any Markdown file in `.weft/commands/` becomes a command. For example,
+`.weft/commands/review.md` appears in the menu as `/review`, and the file's
+contents are the task. Commands you want in every project go in
+`~/.config/weft/commands/`; when a project has one with the same name, the
+project's wins. Header lines before the first blank line can set a
+`description` for the menu and a `mode` (`plan`, `go` or `auto`).
+`$ARGUMENTS` in the body is replaced by whatever follows the command; without
+it, the arguments are added to the end.
 
 ```markdown
 description: review the working tree before a commit
@@ -352,9 +421,9 @@ tests, naming, and departures from WEFT.md. Do not change files.
 
 ## MCP servers
 
-Tools from [MCP](https://modelcontextprotocol.io) servers sit beside the
-built-in ones. List the servers in `~/.config/weft/mcp.json`, in the same
-shape LM Studio and Claude Desktop use, so an entry can be copied across:
+Tools from [MCP](https://modelcontextprotocol.io) servers work alongside the
+built-in ones. List your servers in `~/.config/weft/mcp.json`, in the same
+format LM Studio and Claude Desktop use, so you can copy an entry across:
 
 ```json
 {
@@ -368,85 +437,97 @@ shape LM Studio and Claude Desktop use, so an entry can be copied across:
 }
 ```
 
-deep-research searches only through official search APIs, within their
-terms, so its `web_search` and `research` need a
-[Brave Search API](https://brave.com/search/api/) or Tavily key in `env`.
-Its Wikipedia and page-reading tools work without one.
+deep-research only searches through official search APIs, within their
+terms, so its `web_search` and `research` tools need a
+[Brave Search API](https://brave.com/search/api/) or Tavily key in `env`. Its
+Wikipedia and page-reading tools work without one.
 
-`command`, `args`, `env` and `cwd` are understood. Weft starts every server
-over stdio when it starts, and the worker sees each tool as `server__tool`,
-for instance `deep-research__research`. Every MCP tool asks before it runs. A
-server that fails is reported and skipped; `/mcp` and `weft mcp` show what
-came up. The planner and reviewer keep to the read-only built-ins.
+Weft understands `command`, `args`, `env` and `cwd`. It starts every server
+over stdio when it launches, and the worker sees each tool as `server__tool`,
+for example `deep-research__research`. Every MCP tool asks before it runs. If
+a server fails to start, Weft reports it and carries on without it; `/mcp`
+and `weft mcp` show which servers came up. The planner and the reviewer stick
+to the read-only built-in tools.
 
 ## Sessions
 
-Everything a session does is written to
-`~/.local/share/weft/sessions/<folder>/<id>.jsonl` as it happens: each task,
-every message of the worker's conversation, each tool call and result, each
-model turn's tokens and seconds, the plans and the reviews. It lives outside
-the project, so nothing shows up in `git status` and the worker never stumbles
-on its own history. When you leave, weft prints the session's id and the
-command that picks it up again.
+Weft records everything a session does in
+`~/.local/share/weft/sessions/<folder>/<id>.jsonl` as it happens. That
+includes each task, every message in the worker's conversation, each tool
+call and result, the tokens and time for each model turn, and the plans and
+reviews. The file
+lives outside the project, so nothing shows up in `git status`, and the
+worker never stumbles across its own history. When you quit, Weft prints the
+session's id and the command that picks it up again.
 
-**Resuming.** `weft resume` reopens the folder's last session and `weft
-resume <id>` an earlier one; inside weft, `/resume` lists them and a number
-picks one. The screen replays each task with the first line of its answer,
-names the tasks compaction folded away, and shows the last plan if there was
-one. The worker gets its conversation back,
-with a note that the project may have changed and a fresh folder snapshot, and
-the file is appended to from there. `/restart` leaves and comes straight back
-into the same session on the installed binary, which is how a new build is
-picked up without losing your place. Approvals given with `a`, the shift-tab
-mode and the undo history belong to the process and start afresh.
+**Resuming.** `weft resume` reopens the folder's most recent session, and
+`weft resume <id>` an earlier one. Inside Weft, `/resume` lists them and you
+pick one by number. The screen replays each task with the first line of its
+answer, names the tasks that compaction condensed, and shows the last plan if
+there was one. The worker gets its conversation back, along with a note that
+the project may have changed and a fresh snapshot of the folder, and the
+session file carries on from there.
 
-**Handing a session off.** `/handoff` is `/restart` into another program.
-weft compacts the conversation, saves it, and in the same terminal becomes
-the command set in `[handoff]`, given the session's id. Nothing has to be
-copied, and the compaction is saved, so the program takes over the folded
-conversation. It waits for any running task to finish, and if the compaction
-fails or esc stops it, weft stays. Without a `[handoff]` section it says so
-and does nothing. weft knows nothing about the program; the command is run
-without a shell, with `{id}` and `{config}` filled in:
+`/restart` quits and reopens the same session right away, on the installed
+binary, which is how you pick up a new build without losing your place.
+Approvals given with `a`, the shift-tab mode and the undo history belong to
+the running process, so they start fresh.
+
+**Handing a session off.** `/handoff` works like `/restart`, but into another
+program. Weft compacts the conversation, saves it, and then, in the same
+terminal, becomes the command set in `[handoff]`, passing it the session's
+id. Nothing needs to be copied, and since the compaction is saved, the other
+program picks up the condensed conversation. Handoff waits for any running
+task to finish, and if compaction fails or you press esc, Weft stays. Without
+a `[handoff]` section, it tells you so and does nothing. Weft knows nothing
+about the other program. It runs the command without a shell, filling in
+`{id}` and `{config}`:
 
 ```toml
 [handoff]
 command = ["weft-web", "--config", "{config}", "resume", "{id}"]
 ```
 
-With that, `/handoff` moves a session onto the phone:
+With that, `/handoff` moves a session to your phone.
 [weft-web](https://github.com/akuttruff/weft-web), a separate project, runs
-weft sessions in pseudo-terminals on the Mac, which a browser on the tailnet
-and any terminal can join at once. The terminal you typed `/handoff` in becomes
-one of them, and ctrl-] leaves the session running. Run inside a weft-web
-session, `/handoff` just carries on in place, since the session is already
-there. Approvals, the shift-tab mode and the undo history start afresh, as
-with `/restart`.
+Weft sessions in pseudo-terminals on the Mac, and a browser on your tailnet
+and any terminal can join them at the same time. The terminal you typed
+`/handoff` in becomes one of them, and ctrl-] leaves while the session keeps
+running. Inside a weft-web session, `/handoff` simply carries on where it is,
+since the session is already there. As with `/restart`, approvals, the
+shift-tab mode and the undo history start fresh.
 
-**Compaction.** After a task, once the worker's last prompt has reached
-`[compact] at`, the earlier tasks are folded into a handover note written by
-the scout's model: what was done, which files changed and how, decisions,
-loose ends. The last task stays verbatim and the worker carries on from the
-note. `/compact` does it on demand. Inside a task, as the window fills, old
-tool results and the file text of old edits are dropped first (the disk has
-them), and when that is not enough the task's earlier steps are folded into a
-progress note and the worker carries on. Both change earlier messages, which
-costs a partial re-prefill, so they wait until the window needs it.
+**Compaction.** After a task, once the worker's latest prompt reaches the
+`[compact] at` size, the earlier tasks are condensed into a handover note
+written by the scout's model. The note covers what was done, which files
+changed and how, decisions made, and loose ends. The latest task stays word for word, and the
+worker carries on from the note. `/compact` does this on demand.
+
+Within a task, as the context window fills up, old tool results and the file
+contents of old edits are dropped first (they're still on disk). If that
+isn't enough, the task's earlier steps are condensed into a progress note
+and the worker carries on. Both of these rewrite earlier messages, which
+means part of the prompt has to be processed again, so Weft waits until the
+window actually needs it.
 
 ## Images
 
-The worker runs on the raw completions route, which carries no images, so
+The worker runs on the raw completions route, which can't carry images. So
 `see_image` sends a picture to a vision model on the chat route and brings
-the words back: a description, or the answer to a question about it. Your
-models are all vision models; the planner's is used unless `[vision]` names
-another. Point the worker at a screenshot in the task text, or drop one on
-the terminal, and it will look: `see_image` reads a picture by its full path
-wherever it is. A screenshot's name has a narrow space before "PM" that a
-model types as a plain one; both spellings are tried. An answer is kept for
-the session, so the planner and the worker asking about the same picture
-cost one look. macOS keeps iCloud Drive, Desktop and Documents from a
-terminal until it is let in (System Settings › Privacy & Security); a
-refusal says so.
+back a written description, or the answer to a question about the picture.
+The models above are all vision models, and Weft uses the planner's unless
+`[vision]` names another.
+
+Mention a screenshot in the task, or drop one onto the terminal, and the
+worker will look at it, since `see_image` can read a picture at its full
+path, wherever it is. A macOS screenshot's name has a narrow space before "PM" that a model
+types as a regular space, so Weft tries both. Each answer is kept for the
+session, so when the planner and the worker ask about the same picture, it's
+only looked at once.
+
+macOS keeps a terminal out of iCloud Drive, Desktop and Documents until you
+let it in (System Settings › Privacy & Security); when that's why a read
+fails, Weft says so.
 
 ## Command line
 
@@ -465,89 +546,99 @@ weft probe                  # ask both models one question; shows each route wor
 weft tool search '{"pattern":"fn main","glob":"*.rs"}'   # run one tool by hand
 ```
 
-Every path is resolved against the project root and refused outside it,
-symlinks included; the one exception is a picture `see_image` is given by its
-full path. `pkill`, `killall` and force pushes are never run, and neither is
-anything that stops a process (`kill`) or leaves one running (`&`, `nohup`):
-the server on a port is often a service, which stays down once killed. A
-project's `deploy` line is how its changes go live.
+Every path is resolved against the project root, and anything outside it is
+refused, symlinks included. The one exception is a picture given to
+`see_image` by its full path.
 
-To look at a change in a browser, the worker has `server`: it runs the
+Weft never runs `pkill`, `killall` or a force push, or anything that stops a
+process (`kill`) or leaves one running (`&`, `nohup`). The server on a port is
+often a service, and once killed it stays down. A project's `deploy` line is
+how its changes go live.
+
+To check a change in a browser, the worker has a `server` tool. It runs the
 project's `serve` line (or a command it gives, with `{port}` in it) on a free
-port weft picks, waits until it answers, and stops the whole process group
-when the task ends. `look` saves a screenshot with headless Chrome for
-`see_image`; a phone width (under 500px, which headless Chrome won't lay out)
-is shot through a frame and cropped with `sips`. Set `CHROME` if Chrome is
-not in /Applications.
+port Weft picks, waits until the server answers, and stops the whole process
+group when the task ends. The `look` tool saves a screenshot with headless
+Chrome for `see_image`. Headless Chrome won't lay out a page narrower than
+500px, so a phone width is shot inside a frame and cropped with `sips`. Set
+`CHROME` if Chrome isn't in /Applications.
 
-When a project names its `app` or `database`, the planner, reviewer and
-worker get `live`: a GET from the running app (with `pick`, a JSON pointer,
-for one part of a large answer) or one SELECT on its database, opened
-read-only in sqlite's safe mode. The planner is told to check a reported bug
-against it before explaining it from the code, and to say so in the plan when
-the app already does what was asked.
+When a project names its `app` or `database`, the planner, the reviewer and
+the worker get a `live` tool. It can make a GET request to the running app
+(with `pick`, a JSON pointer, for one part of a large response) or run one
+SELECT on its database, opened read-only in SQLite's safe mode. The planner
+is told to check a reported bug against it before explaining the bug from the
+code, and to say so in the plan when the app already does what was asked.
 
 ## The worker's tools
 
-| Tool | Does |
+| Tool | What it does |
 |---|---|
-| `read_file` | numbered lines, up to 200 at a time |
-| `list_files` | a folder listing, honoring `.gitignore` |
-| `search` | a regex over the project, `path:line: text`, capped at 100 matches |
-| `edit_file` | replaces one exact passage, which must match exactly once; reports `path:line` |
-| `write_file` | new files only |
-| `bash` | runs in the project root with a timeout; last 200 lines of output |
-| `scout` | one where-or-how question, answered by a read-only run of another model |
-| `delegate` | one self-contained piece of the task, done by a fresh worker that reports back |
-| `see_image` | a description of, or an answer about, an image file, from a vision model |
-| `remember` | one fact about the project, kept for later tasks and sessions |
-| `todo` | the worker's checklist for work of several steps, shown as it goes |
-| `server__tool` | any tool of a configured MCP server; asks first |
+| `read_file` | Reads numbered lines, up to 200 at a time |
+| `list_files` | Lists a folder, respecting `.gitignore` |
+| `search` | Searches the project with a regex and returns `path:line: text`, up to 100 matches |
+| `edit_file` | Replaces one exact passage, which must appear exactly once, and reports `path:line` |
+| `write_file` | Creates new files only |
+| `bash` | Runs a command in the project root with a timeout, and returns the last 200 lines of output |
+| `scout` | Asks one where-or-how question, answered by a read-only run of another model |
+| `delegate` | Hands one self-contained piece of the task to a fresh worker, which reports back |
+| `see_image` | Gets a description of an image file, or an answer about it, from a vision model |
+| `remember` | Saves one fact about the project for later tasks and sessions |
+| `todo` | Keeps the worker's checklist for work with several steps, shown as it goes |
+| `server__tool` | Runs any tool from a configured MCP server; asks first |
 
-Looks the model asks for together (reads, listings, searches, pictures) run
-side by side; edits, commands and MCP tools run one at a time, in order.
+Reads, listings, searches and pictures that the model asks for together run
+side by side. Edits, commands and MCP tools run one at a time, in order.
 
 ## Reading the code to learn Rust
 
-The comments marked `// Rust:` explain each language feature where it first
-appears. In order:
+Comments marked `// Rust:` explain each language feature where it first
+appears. I'd read the code in this order:
 
-1. **`src/lm/`** — enums with data (`Message`, `StreamEvent`), `String::drain`,
-   a struct with a lifetime (`Parser<'a>`), async streaming with channels.
-2. **`src/tools/`** — the `Tool` trait, `Box<dyn Tool>`, `#[async_trait]`,
-   path handling, `tokio::process` with `join!` on both pipes.
-3. **`src/agent/`** — the `Model` trait so tests can script a fake model, the
-   worker loop, `tokio::select!` for cancellation, a forwarding task. Then
-   `tandem.rs`: the same loop reused for the planner and the reviewer, and the
-   verdict parser. `proof.rs`: reading a unified diff, a small tokenizer, a
-   copy of the project made with `cp` and removed after. `report.rs`: a
-   result built from the rest, serialized into the transcript as an event. `scout.rs` and `delegate.rs`: the loop wrapped up as a
-   `Tool` the other models can call, the latter with an `Arc<dyn Approver>`
-   carried in through the tool context. `compact.rs`: slicing a conversation
-   and rewriting it around a note. `convo.rs`: the one place that writes and
-   reads the shape of a task message, with a round-trip test.
-4. **`src/mcp.rs`** — a JSON config with `serde`, servers started together with
-   `join_all`, a type alias for a long generic, `Arc` sharing one connection
-   between its tools, the same `Tool` trait implemented for someone else's tools.
-5. **`src/transcript.rs`** — a tagged `serde` enum as a file format, one JSON
-   line per record, a `Mutex<File>` writer, folding records back into a
+1. **`src/lm/`** covers enums with data (`Message`, `StreamEvent`), `String::drain`,
+   a struct with a lifetime (`Parser<'a>`), and async streaming with channels.
+2. **`src/tools/`** covers the `Tool` trait, `Box<dyn Tool>`, `#[async_trait]`,
+   path handling, and `tokio::process` with `join!` on both pipes.
+3. **`src/agent/`** covers the `Model` trait, so tests can script a fake
+   model; the worker loop; `tokio::select!` for cancellation; and a
+   forwarding task. Then come the files around the loop:
+   - `tandem.rs` reuses the same loop for the planner and the reviewer, and
+     holds the verdict parser.
+   - `proof.rs` reads a unified diff, has a small tokenizer, and makes a copy
+     of the project with `cp`, removing it afterward.
+   - `report.rs` builds a result from the rest and serializes it into the
+     transcript as an event.
+   - `scout.rs` and `delegate.rs` wrap the loop up as a `Tool` the other
+     models can call, the latter with an `Arc<dyn Approver>` carried in
+     through the tool context.
+   - `compact.rs` slices a conversation and rewrites it around a note.
+   - `convo.rs` is the one place that writes and reads the shape of a task
+     message, with a round-trip test.
+4. **`src/mcp.rs`** covers a JSON config with `serde`, servers started together
+   with `join_all`, a type alias for a long generic, `Arc` sharing one
+   connection between its tools, and the same `Tool` trait implemented for
+   someone else's tools.
+5. **`src/transcript.rs`** covers a tagged `serde` enum as a file format, one JSON
+   line per record, a `Mutex<File>` writer, and folding records back into a
    `Saved` session with `match`.
 6. **`src/hooks.rs`**, **`src/commands.rs`**, **`src/checkpoint.rs`** and
-   **`src/tools/memory.rs`** — small modules around one idea each: a
-   `tokio::process::Command` with a timeout and an environment, a file format
-   with a header, a `Mutex` of kept copies that also shells out to `git`, an
-   append to a file that stays idempotent.
-7. **`src/models.rs`**, **`src/session.rs`** and **`src/ui/`** — one struct
-   that turns the config into model handles; the session shared through an
-   `Arc` with `Mutex`es held only briefly and an `AtomicU32` read off a
-   forwarding task; the screen as a `tokio::select!` loop over key events,
-   agent events and a tick, split across `events.rs`, `keys.rs`, `slash.rs`
-   and `draw.rs` with `impl` blocks in child modules; ratatui's inline
-   viewport with `insert_before` for the transcript; approvals as `oneshot`
-   channels; `ui/tests.rs` driving it all through the key handlers with
-   ratatui's test backend.
-8. **`src/main.rs`** — clap subcommands, `spawn_blocking` for stdin, `exec`
-   for `/restart`.
+   **`src/tools/memory.rs`** are small modules built around one idea each. They
+   cover a `tokio::process::Command` with a timeout and an environment, a
+   file format with a header, a `Mutex` of saved copies that also shells out
+   to `git`, and an append to a file that stays idempotent.
+7. **`src/models.rs`**, **`src/session.rs`** and **`src/ui/`** cover:
+   - one struct that turns the config into model handles
+   - the session, shared through an `Arc`, with `Mutex`es held only briefly
+     and an `AtomicU32` read from a forwarding task
+   - the screen as a `tokio::select!` loop over key events, agent events and
+     a tick, split across `events.rs`, `keys.rs`, `slash.rs` and `draw.rs`
+     with `impl` blocks in child modules
+   - ratatui's inline viewport, with `insert_before` for the transcript
+   - approvals as `oneshot` channels
+   - `ui/tests.rs`, which drives it all through the key handlers with
+     ratatui's test backend
+8. **`src/main.rs`** covers clap subcommands, `spawn_blocking` for stdin, and
+   `exec` for `/restart`.
 
 ## Development
 
