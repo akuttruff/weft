@@ -2,10 +2,11 @@
 
 use serde_json::{Value, json};
 
+use super::raw::Parser;
 use super::sse::each_payload;
 use super::{
-    Effort, Endpoint, LmError, Message, Reply, Request, Sender, StreamEvent, ToolCall, send,
-    usage_of,
+    Effort, Endpoint, LmError, Message, Reply, Request, Sender, StreamEvent, ToolCall, ToolSpec,
+    send, usage_of,
 };
 
 pub struct ChatModel {
@@ -30,6 +31,7 @@ impl ChatModel {
 
         let mut reply = Reply::default();
         let mut calls = Calls::default();
+        let mut text = TextCalls::new(&req.tools);
         // Rust: the closure borrows `reply` and `calls` mutably for as long as
         // `each_payload` runs; nothing else may touch them until it returns.
         each_payload(res.bytes_stream(), |payload| {
@@ -42,7 +44,10 @@ impl ChatModel {
                 return Ok(());
             };
             if let Some(delta) = choice.get("delta") {
-                for evt in delta_events(delta, &mut calls) {
+                for evt in delta_events(delta, &mut calls)
+                    .into_iter()
+                    .flat_map(|evt| text.read(evt))
+                {
                     reply.take(&evt);
                     // Rust: `try_send` never waits. A full channel means the UI
                     // fell behind; dropping a piece of text is better than
@@ -63,6 +68,10 @@ impl ChatModel {
             Ok(())
         })
         .await?;
+        for evt in text.finish() {
+            reply.take(&evt);
+            let _ = tx.try_send(evt);
+        }
         Ok(reply)
     }
 
@@ -165,6 +174,35 @@ fn message_json(m: &Message) -> Value {
     }
 }
 
+/// LM Studio parses the model's `<tool_call>` blocks into `tool_calls`, but not
+/// always: Qwen4 sometimes runs a sentence straight into the tag
+/// ("…the branch.<tool_call>") and LM Studio hands the whole turn back as
+/// text. Read as text, the calls never run and the worker's turn looks like an
+/// answer. So when tools are on offer, the text goes through the raw route's
+/// parser, which picks such blocks out; text without one passes through as is.
+struct TextCalls<'a> {
+    parser: Option<Parser<'a>>,
+}
+
+impl<'a> TextCalls<'a> {
+    fn new(tools: &'a [ToolSpec]) -> Self {
+        Self {
+            parser: (!tools.is_empty()).then(|| Parser::new(false, tools)),
+        }
+    }
+
+    fn read(&mut self, evt: StreamEvent) -> Vec<StreamEvent> {
+        match (&mut self.parser, evt) {
+            (Some(parser), StreamEvent::Text(s)) => parser.push(&s),
+            (_, evt) => vec![evt],
+        }
+    }
+
+    fn finish(&mut self) -> Vec<StreamEvent> {
+        self.parser.as_mut().map(Parser::finish).unwrap_or_default()
+    }
+}
+
 /// Tool calls arrive in pieces: an `id` and `name` first, then the arguments as
 /// text fragments, keyed by `index`. This gathers them until the turn ends.
 #[derive(Default)]
@@ -235,6 +273,62 @@ fn delta_events(delta: &Value, calls: &mut Calls) -> Vec<StreamEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bash_tool() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "bash".into(),
+            description: "Run a command".into(),
+            parameters: json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
+        }]
+    }
+
+    /// The turn from the session that stalled: a sentence run straight into
+    /// two calls, which LM Studio left as text.
+    #[test]
+    fn calls_left_in_the_text_are_picked_out() {
+        let tools = bash_tool();
+        let mut text = TextCalls::new(&tools);
+        let turn = "I'll check the git state first.<tool_call>\n<function=bash>\n<parameter=command>\ngit status --porcelain\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=bash>\n<parameter=command>\ngit branch -vv\n</parameter>\n</function>\n</tool_call>";
+        let mut reply = Reply::default();
+        // In uneven pieces, the way the stream sends them.
+        for piece in turn.as_bytes().chunks(7) {
+            let piece = String::from_utf8(piece.to_vec()).unwrap();
+            for evt in text.read(StreamEvent::Text(piece)) {
+                reply.take(&evt);
+            }
+        }
+        for evt in text.finish() {
+            reply.take(&evt);
+        }
+        assert_eq!(reply.content, "I'll check the git state first.");
+        let commands: Vec<&str> = reply
+            .tool_calls
+            .iter()
+            .map(|c| c.arguments["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(commands, ["git status --porcelain", "git branch -vv"]);
+    }
+
+    #[test]
+    fn text_passes_through_untouched_without_tools_or_tags() {
+        let mut none = TextCalls::new(&[]);
+        let tag = StreamEvent::Text("<tool_call>".into());
+        assert_eq!(none.read(tag.clone()), vec![tag]);
+        let tools = bash_tool();
+        let mut text = TextCalls::new(&tools);
+        let mut out = text.read(StreamEvent::Text("All done: 3 files.".into()));
+        out.extend(text.finish());
+        let joined: String = out
+            .iter()
+            .map(|e| match e {
+                StreamEvent::Text(s) => s.as_str(),
+                _ => panic!("only text expected"),
+            })
+            .collect();
+        assert_eq!(joined, "All done: 3 files.");
+        let r = StreamEvent::Reasoning("hm".into());
+        assert_eq!(text.read(r.clone()), vec![r]);
+    }
 
     #[test]
     fn gathers_a_tool_call_from_pieces() {
