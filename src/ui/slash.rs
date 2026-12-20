@@ -342,6 +342,10 @@ impl App {
     /// Switch the permission mode, keeping the session's edit approvals in step.
     pub(super) fn set_mode(&mut self, mode: Permission) {
         self.mode = mode;
+        self.all_auto.store(
+            mode == Permission::All,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.session
             .allow(&["edit_file", "write_file"], mode == Permission::Edits);
         self.push(view::note_line(&format!(
@@ -383,7 +387,7 @@ impl App {
 
         let session = self.session.clone();
         let think = self.think;
-        let yes = self.mode == Permission::All;
+        let all_auto = self.all_auto.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
             let (events, mut agent_rx) = mpsc::channel::<AgentEvent>(256);
@@ -397,11 +401,12 @@ impl App {
                     }
                 })
             };
-            let approver: Arc<dyn Approver> = if yes {
-                Arc::new(Yes)
-            } else {
-                Arc::new(UiApprover { tx: tx.clone() })
-            };
+            // One approver whatever the mode: it reads "all auto" at each
+            // question, so a switch during the task takes effect at once.
+            let approver: Arc<dyn Approver> = Arc::new(UiApprover {
+                tx: tx.clone(),
+                all_auto,
+            });
             let result = session
                 .run_task(&task, mode, think, approver, events, cancel)
                 .await;

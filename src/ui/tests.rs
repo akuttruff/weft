@@ -487,3 +487,57 @@ fn handoff_leaves_once_compacted_and_stays_if_compaction_stops() {
     })));
     assert!(!plain.quit && !plain.handoff);
 }
+
+#[test]
+fn shift_tab_switches_the_mode_under_a_question_and_leaves_it_waiting() {
+    let (mut app, tx, _rx) = app();
+    let (reply, mut answer) = oneshot::channel();
+    app.on_msg(UiMsg::Ask {
+        what: "run `ls`".into(),
+        reply,
+    });
+    for _ in 0..2 {
+        key(&mut app, &tx, KeyCode::BackTab);
+    }
+    assert_eq!(app.mode, Permission::All);
+    assert!(app.all_auto.load(Ordering::Relaxed));
+    // Passing through "all auto" did not answer the question on the screen.
+    assert!(app.ask.is_some());
+    assert!(answer.try_recv().is_err());
+    assert!(pending(&app).contains("still waits for y, a or n"));
+    key(&mut app, &tx, KeyCode::Char('y'));
+    assert_eq!(answer.blocking_recv().unwrap(), Decision::Once);
+}
+
+#[tokio::test]
+async fn all_auto_reaches_a_running_task_and_answers_once() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let all_auto = Arc::new(AtomicBool::new(false));
+    let approver = UiApprover {
+        tx,
+        all_auto: all_auto.clone(),
+    };
+    // Asking: the question goes to the screen.
+    let asked = tokio::spawn(async move {
+        let d = approver.ask("run `ls`").await;
+        (d, approver)
+    });
+    let Some(UiMsg::Ask { reply, .. }) = rx.recv().await else {
+        panic!("the question should reach the screen");
+    };
+    reply.send(Decision::Once).unwrap();
+    let (_, approver) = asked.await.unwrap();
+
+    // Switched to all auto mid-task: the next question is answered at once,
+    // with "once", so nothing is remembered past the mode.
+    all_auto.store(true, Ordering::Relaxed);
+    assert_eq!(approver.ask("run `rm x`").await, Decision::Once);
+    assert_eq!(approver.review_plan("plan").await, PlanDecision::Go);
+    assert!(rx.try_recv().is_err(), "nothing was put on the screen");
+
+    // And back to asking.
+    all_auto.store(false, Ordering::Relaxed);
+    let again = tokio::spawn(async move { approver.ask("run `ls`").await });
+    assert!(matches!(rx.recv().await, Some(UiMsg::Ask { .. })));
+    again.abort();
+}

@@ -407,6 +407,13 @@ notification when it's done.
 
 The `[approve]` section of the config lists what never needs to ask, naming
 tools directly and shell commands by their first words. `cargo test` lets
+Shift-tab changes how much Weft asks, even in the middle of a task or while a
+question is on the screen. The new mode applies from the next question on,
+and the question already on the screen still waits for your answer, so
+passing through "auto-approve everything" on the way to another mode never
+approves it. Auto-approving everything answers each question "once", so when
+you switch back to asking, the tools that ran in the meantime ask again.
+
 `cargo test --lib` through, but not `cargo testx`. In a chain joined with
 `&&`, `&`, `;`, `|` or a newline, every part has to match. A command with a
 `$(…)`, a backtick or a `>` in it (other than `2>&1`) always asks, since a

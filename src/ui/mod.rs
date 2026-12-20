@@ -21,6 +21,7 @@ mod view;
 use input::Input;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -44,7 +45,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::agent::compact::Compacted;
 use crate::agent::tandem::{Mode, TandemOutcome};
 use crate::agent::worker::WorkerError;
-use crate::agent::{AgentEvent, Approver, Decision, PlanDecision, Role, Yes};
+use crate::agent::{AgentEvent, Approver, Decision, PlanDecision, Role};
 use crate::commands;
 use crate::lm::Usage;
 use crate::session::Session;
@@ -173,11 +174,18 @@ enum UiMsg {
 /// Approvals asked on screen and answered with a key.
 struct UiApprover {
     tx: mpsc::Sender<UiMsg>,
+    /// "All auto", read at each question, so shift-tab reaches a task already
+    /// running. It answers "once": an "always" would be remembered for the
+    /// session and keep the tool from asking after the mode is left.
+    all_auto: Arc<AtomicBool>,
 }
 
 #[async_trait]
 impl Approver for UiApprover {
     async fn ask(&self, what: &str) -> Decision {
+        if self.all_auto.load(Ordering::Relaxed) {
+            return Decision::Once;
+        }
         let (reply, answer) = oneshot::channel();
         if self
             .tx
@@ -194,6 +202,9 @@ impl Approver for UiApprover {
     }
 
     async fn review_plan(&self, _plan: &str) -> PlanDecision {
+        if self.all_auto.load(Ordering::Relaxed) {
+            return PlanDecision::Go;
+        }
         let (reply, answer) = oneshot::channel();
         if self.tx.send(UiMsg::AskPlan { reply }).await.is_err() {
             return PlanDecision::Stop;
@@ -222,6 +233,8 @@ struct App {
     think: bool,
     /// How much weft asks before acting; shift-tab cycles it.
     mode: Permission,
+    /// `mode == All`, shared with the running task's approver.
+    all_auto: Arc<AtomicBool>,
     input: Input,
     history: Vec<String>,
     history_at: Option<usize>,
@@ -430,6 +443,7 @@ impl App {
             } else {
                 Permission::Ask
             },
+            all_auto: Arc::new(AtomicBool::new(yes)),
             input: Input::default(),
             history: Vec::new(),
             history_at: None,

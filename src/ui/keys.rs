@@ -54,7 +54,17 @@ impl App {
             }
         }
 
-        // An approval question takes the keyboard until it is answered.
+        // An approval question takes the keyboard until it is answered, but
+        // shift-tab still switches the mode. The question on the screen stays
+        // for its answer: cycling through "all auto" on the way to another
+        // mode must not approve it. Later questions follow the new mode.
+        if self.ask.is_some() && key.code == KeyCode::BackTab {
+            self.set_mode(self.mode.next());
+            self.push(view::note_line(
+                "  the question above still waits for y, a or n",
+            ));
+            return;
+        }
         if let Some((_, _)) = &self.ask {
             let decision = match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => Some(Decision::Once),
