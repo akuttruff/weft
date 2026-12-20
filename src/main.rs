@@ -18,7 +18,7 @@ use weft::agent::worker::WorkerError;
 use weft::agent::{AgentEvent, Approver, Decision, PlanDecision, Role, Yes};
 use weft::config::Config;
 use weft::lm::chat::ChatModel;
-use weft::lm::raw::RawModel;
+
 use weft::lm::{Endpoint, Message, Request, StreamEvent, ToolCall, ToolSpec};
 use weft::mcp::McpConfig;
 use weft::session::Session;
@@ -96,7 +96,7 @@ url = "http://127.0.0.1:1234"
 
 [planner]
 model = "qwen/qwen3.8-27b"    # plans and reviews, on the chat route
-plan_effort = "medium"        # low | medium | xhigh
+plan_effort = "medium"        # what the model's template declares: none | low | medium | high | xhigh
 review_effort = "low"         # one read of the diff; low is enough and three times faster
 when = "auto"                 # auto | always | never
 review_rounds = 2
@@ -104,6 +104,8 @@ review_rounds = 2
 [worker]
 model = "qwen3.5-122b-a10b"   # runs the tools, on the raw route
 thinking = false
+# route = "chat"              # for a model with effort levels, such as qwen/qwen4-35b-a3b
+# think_effort = "high"       # the chat route's effort when the worker thinks
 
 [scout]
 # model = "qwen/qwen3.5-9b"   # answers "where is X?"; default: the worker's model
@@ -933,13 +935,17 @@ async fn probe(config: &Config, question: Option<String>, think: bool) -> Result
     )
     .await?;
 
+    let worker = weft::models::Models::from(config).worker(think);
     println!(
-        "\n── worker: {} (thinking {}) ──",
+        "\n── worker: {} ({}, thinking {}) ──",
         config.worker.model,
+        match worker.effort() {
+            Some(effort) => format!("chat route, effort {}", effort.as_str()),
+            None => "raw route".to_string(),
+        },
         if think { "on" } else { "off" }
     );
-    let worker = RawModel::new(endpoint(&config.worker.model), think);
-    let (worker, req_ref) = (&worker, &req);
+    let (worker, req_ref) = (worker.as_ref(), &req);
     stream_once(
         |tx| async move { worker.stream(req_ref, &tx).await },
         "worker",

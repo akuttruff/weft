@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::agent::Model;
 use crate::agent::scout::Scout;
-use crate::config::Config;
+use crate::config::{Config, Route};
 use crate::lm::chat::ChatModel;
 use crate::lm::raw::RawModel;
 use crate::lm::{Effort, Endpoint};
@@ -21,6 +21,9 @@ pub struct Models {
     pub plan_effort: Effort,
     pub review_effort: Effort,
     pub worker: String,
+    pub worker_route: Route,
+    /// The worker's effort on the chat route when it thinks.
+    pub worker_think_effort: Effort,
     /// The scout's model: the worker's unless the config names another.
     pub scout: String,
     /// On the chat route at this effort; `None` is the raw route, thinking off.
@@ -41,6 +44,8 @@ impl Models {
             plan_effort: config.planner.plan_effort,
             review_effort: config.planner.review_effort,
             worker: config.worker.model.clone(),
+            worker_route: config.worker.route,
+            worker_think_effort: config.worker.think_effort,
             scout: config
                 .scout
                 .model
@@ -75,19 +80,35 @@ impl Models {
         ChatModel::new(self.endpoint(&self.planner), Some(self.review_effort))
     }
 
-    /// The worker on the raw route, thinking on or off.
-    pub fn worker(&self, thinking: bool) -> RawModel {
-        RawModel::new(self.endpoint(&self.worker), thinking)
+    /// The worker, thinking on or off, on its configured route.
+    pub fn worker(&self, thinking: bool) -> Box<dyn Model> {
+        let endpoint = self.endpoint(&self.worker);
+        match self.worker_route {
+            Route::Raw => Box::new(RawModel::new(endpoint, thinking)),
+            Route::Chat => {
+                let effort = if thinking {
+                    self.worker_think_effort
+                } else {
+                    Effort::None
+                };
+                Box::new(ChatModel::new(endpoint, Some(effort)))
+            }
+        }
     }
 
-    /// The scout's model: the raw route with thinking off, unless the config
-    /// gave it an effort, which only the chat route carries. A dense model at
-    /// low effort took close to three minutes on one question; a small model
-    /// on the raw route takes seconds.
+    /// The scout's model with thinking off, unless the config gave it an
+    /// effort, which only the chat route carries. A dense model at low effort
+    /// took close to three minutes on one question; a small model with
+    /// thinking off takes seconds. On the worker's model it goes the worker's
+    /// way: effort `none` on the chat route, else the raw route.
     pub fn scout(&self) -> Box<dyn Model> {
+        let endpoint = self.endpoint(&self.scout);
         match self.scout_effort {
-            Some(effort) => Box::new(ChatModel::new(self.endpoint(&self.scout), Some(effort))),
-            None => Box::new(RawModel::new(self.endpoint(&self.scout), false)),
+            Some(effort) => Box::new(ChatModel::new(endpoint, Some(effort))),
+            None if self.scout == self.worker && self.worker_route == Route::Chat => {
+                Box::new(ChatModel::new(endpoint, Some(Effort::None)))
+            }
+            None => Box::new(RawModel::new(endpoint, false)),
         }
     }
 
@@ -129,12 +150,43 @@ model = "w"
         assert_eq!((m.scout.as_str(), m.vision.as_str()), ("w", "p"));
         assert_eq!(m.scout_effort, None);
         assert_eq!(m.endpoint("x").model, "x");
-        assert_eq!(m.worker(false).endpoint.model, "w");
+        assert_eq!(m.worker(false).name(), "w");
         let names: Vec<String> = m
             .extra_tools(Path::new("/tmp/p"))
             .iter()
             .map(|t| t.spec().name)
             .collect();
         assert!(names.starts_with(&["scout".to_string(), "see_image".to_string()]));
+    }
+
+    #[test]
+    fn a_chat_route_worker_sends_none_and_its_think_effort() {
+        let config: Config = toml::from_str(
+            r#"
+[lm_studio]
+[planner]
+model = "p"
+[worker]
+model = "w"
+route = "chat"
+"#,
+        )
+        .unwrap();
+        let m = Models::from(&config);
+        assert_eq!(m.worker(false).effort(), Some(Effort::None));
+        assert_eq!(m.worker(true).effort(), Some(Effort::High));
+        assert_eq!(m.scout().effort(), Some(Effort::None));
+        // A scout on a model of its own stays on the raw route.
+        let config: Config = toml::from_str(&format!(
+            "{}[scout]\nmodel = \"s\"\n",
+            "[lm_studio]\n[planner]\nmodel = \"p\"\n[worker]\nmodel = \"w\"\nroute = \"chat\"\n"
+        ))
+        .unwrap();
+        assert_eq!(Models::from(&config).scout().effort(), None);
+        // The raw route is the default and carries no effort.
+        let raw: Config =
+            toml::from_str("[lm_studio]\n[planner]\nmodel = \"p\"\n[worker]\nmodel = \"w\"\n")
+                .unwrap();
+        assert_eq!(Models::from(&raw).worker(true).effort(), None);
     }
 }

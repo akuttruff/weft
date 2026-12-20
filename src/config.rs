@@ -221,8 +221,10 @@ fn default_review_rounds() -> u8 {
     2
 }
 
-/// The model that runs the tool loop: prompted on the raw completions route,
-/// so its thinking can be switched off.
+/// The model that runs the tool loop, with its thinking switched off: on the
+/// raw completions route by default (for a template with only an on/off
+/// switch, which LM Studio does not expose), or on the chat route at effort
+/// `none` for a model whose template has effort levels, such as Qwen4.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Worker {
@@ -230,6 +232,22 @@ pub struct Worker {
     /// Think by default? Off: the plan carries the reasoning.
     #[serde(default)]
     pub thinking: bool,
+    /// `raw` (weft renders Qwen 3.5's prompt) or `chat` (LM Studio renders the
+    /// model's own and parses its tool calls).
+    #[serde(default)]
+    pub route: Route,
+    /// On the chat route, the effort when the worker thinks (fix rounds, or
+    /// `thinking = true`). Thinking off is always `none`.
+    #[serde(default = "Effort::high")]
+    pub think_effort: Effort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Route {
+    #[default]
+    Raw,
+    Chat,
 }
 
 /// The model that answers the scout's questions: the worker's by default,
@@ -241,8 +259,8 @@ pub struct Scout {
     #[serde(default)]
     pub model: Option<String>,
     /// Set this for a model that honours `reasoning_effort` (the chat route).
-    /// Left out, the scout's model runs on the raw route with thinking off,
-    /// like the worker.
+    /// Left out, the scout runs with thinking off the way the worker does: on
+    /// the worker's route when it shares the worker's model, else the raw route.
     #[serde(default)]
     pub effort: Option<Effort>,
 }
@@ -310,6 +328,23 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_on_the_chat_route() {
+        let text = r#"
+[lm_studio]
+[planner]
+model = "p"
+[worker]
+model = "qwen/qwen4-35b-a3b"
+route = "chat"
+think_effort = "low"
+"#;
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.worker.route, Route::Chat);
+        assert_eq!(config.worker.think_effort, Effort::Low);
+        assert!(toml::from_str::<Config>(&text.replace("\"chat\"", "\"rest\"")).is_err());
+    }
+
+    #[test]
     fn fills_defaults() {
         let text = r#"
 [lm_studio]
@@ -326,6 +361,8 @@ model = "qwen3.5-122b-a10b"
         assert_eq!(config.planner.review_rounds, 2);
         assert_eq!(config.planner.confirm, Confirm::Asked);
         assert!(!config.worker.thinking);
+        assert_eq!(config.worker.route, Route::Raw);
+        assert_eq!(config.worker.think_effort, Effort::High);
         assert_eq!(config.scout.model, None);
         assert_eq!(config.scout.effort, None);
         assert_eq!(config.compact.at, 48_000);

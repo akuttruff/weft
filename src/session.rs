@@ -20,7 +20,6 @@ use crate::config::{Config, Confirm, PlanWhen};
 use crate::hooks::{self, Hooks, On};
 use crate::lm::Message;
 use crate::lm::chat::ChatModel;
-use crate::lm::raw::RawModel;
 use crate::mcp;
 use crate::models::Models;
 use crate::tools::live::Live;
@@ -33,8 +32,8 @@ use crate::transcript::{self, Record, Saved, Transcript};
 pub struct Session {
     pub planner: ChatModel,
     pub reviewer: ChatModel,
-    pub worker: RawModel,
-    pub worker_thinking: RawModel,
+    pub worker: Box<dyn Model>,
+    pub worker_thinking: Box<dyn Model>,
     /// The worker's tools: built-in, scout, MCP.
     pub registry: Registry,
     /// The planner's: read-only built-ins and the scout.
@@ -268,7 +267,7 @@ impl Session {
             }
         }
         self.registry.extend(vec![Box::new(Delegate::new(
-            Box::new(self.models.worker(false)),
+            self.models.worker(false),
             Arc::new(helpers),
         ))]);
     }
@@ -283,7 +282,7 @@ impl Session {
     }
 
     pub fn worker_name(&self) -> &str {
-        &self.worker.endpoint.model
+        self.worker.name()
     }
 
     pub fn scout_name(&self) -> &str {
@@ -315,9 +314,9 @@ impl Session {
         });
 
         let worker: &dyn Model = if think {
-            &self.worker_thinking
+            self.worker_thinking.as_ref()
         } else {
-            &self.worker
+            self.worker.as_ref()
         };
         // The events pass through here on their way to the screen, so the
         // transcript sees each one too (the streamed text aside: the whole
@@ -370,7 +369,7 @@ impl Session {
             planner: &self.planner,
             reviewer: &self.reviewer,
             worker,
-            worker_thinking: &self.worker_thinking,
+            worker_thinking: self.worker_thinking.as_ref(),
             registry: &self.registry,
             planner_registry: &self.planner_registry,
             ctx: &ctx,

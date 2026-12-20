@@ -13,13 +13,16 @@ Weft splits the work between three models:
 - **The worker** is a fast mixture-of-experts model with thinking turned off.
   It runs the tool loop, which means reading and searching the code, making
   edits, running commands, and following the plan.
-- **The scout** is a small model. It answers the other two models' questions
+- **The scout** is a small or fast model. It answers the other two models' questions
   about where things live in the code, decides whether a task needs a plan,
   and writes the summary a long conversation is condensed into.
 
-I built Weft on a Mac Studio, with `qwen/qwen3.8-27b` as the planner,
-`qwen3.5-122b-a10b` as the worker and `qwen/qwen3.5-9b` as the scout, but it
-works with any models LM Studio serves.
+I built Weft on a Mac Studio, with `qwen/qwen3.8-27b` as the planner and
+`qwen/qwen4-35b-a3b` as both the worker and the scout, but it works with any
+models LM Studio serves. Qwen4-35B-A3B has only 3B parameters active, so it's
+quick enough to be the scout as well, and only two models need to be loaded
+instead of three. Before Qwen4, the worker was `qwen3.5-122b-a10b` and the
+scout was `qwen/qwen3.5-9b`.
 
 ## In the terminal
 
@@ -267,8 +270,9 @@ own context and is thrown away, so the worker's context holds only the
 answer. The models decide when to call it, and it appears on screen as a
 single `⏺ Scout …` line.
 
-A small model suits the job, since a 9B answers in 5 to 15 seconds where the
-122B takes 20 to 30. Small models sometimes cite a file they never opened, so Weft
+A model with few parameters active suits the job, since a 9B answers in 5 to
+15 seconds where the 122B takes 20 to 30. Qwen4-35B-A3B, with 3B active, is
+just as quick, so it can be the worker and the scout at once. Small models sometimes cite a file they never opened, so Weft
 checks every path in an answer against the folder, and sends the scout back
 once if one is missing.
 
@@ -287,12 +291,30 @@ LM Studio only exposes reasoning-effort levels for models whose chat template
 declares them. The 27B's template does, so the planner uses the OpenAI-style
 `/v1/chat/completions` route and asks for `low`, `medium` or `xhigh` effort.
 
-The 122B's template only has an on/off switch for thinking, and LM Studio
-doesn't expose it. So the worker uses the raw `/v1/completions` route
-instead. Weft formats the prompt in Qwen's chat format itself, starts the
-assistant's turn with an empty `<think></think>` block, and parses the
-`<tool_call>` XML the model writes. On a small task, that's the difference
-between generating a few hundred tokens and a few thousand.
+The worker runs with thinking turned off, and how Weft turns it off depends
+on the model's template.
+
+Qwen4's template declares effort levels: `off`, `low`, `high` and `xhigh`.
+So with `route = "chat"` in the `[worker]` section, the worker uses the chat
+route too, at effort `none`, which is LM Studio's name for `off`. LM Studio
+formats Qwen4's own prompt and hands back its tool calls already parsed.
+When the worker does think, on a fix round or with `thinking = true`, it asks
+for `think_effort`, which is `high` by default. Qwen4 has no `medium` level.
+LM Studio accepts the word but doesn't say what it maps it to, so give a
+Qwen4 planner `low`, `high` or `xhigh` instead.
+
+The Qwen 3.5 templates only have an on/off switch for thinking, and LM Studio
+doesn't expose it. So for those models the worker uses the raw
+`/v1/completions` route, which is the default. Weft formats the prompt in
+Qwen 3.5's chat format itself, starts the assistant's turn with an empty
+`<think></think>` block, and parses the `<tool_call>` XML the model writes. On
+a small task, that's the difference between generating a few hundred tokens
+and a few thousand. Qwen4 can answer this prompt too, but it isn't Qwen4's
+own format (Qwen4 puts tool results in a turn of their own), so the chat
+route suits Qwen4 better.
+
+A scout that uses the worker's model follows the worker's route, with its
+thinking off. `weft probe` shows which route and effort the worker is on.
 
 ## Setup
 
@@ -310,23 +332,25 @@ api_token = "..."            # or set LM_API_TOKEN
 
 [planner]
 model = "qwen/qwen3.8-27b"
-plan_effort = "medium"      # low | medium | xhigh
+plan_effort = "medium"      # one the model's template declares: none | low | medium | high | xhigh
 review_effort = "low"       # the review is one read of the diff; low is 3x faster than medium
 when = "auto"               # auto | always | never
 confirm = "asked"           # the plan waits for your word: asked (all but /go) | always | never
 review_rounds = 2           # reviews per task, each FIX but the last gets a fix pass; 0 turns review off
 
 [worker]
-model = "qwen3.5-122b-a10b"
+model = "qwen/qwen4-35b-a3b"
 thinking = false            # the plan carries the reasoning; fix rounds think anyway
+route = "chat"              # raw (the default; Weft formats Qwen 3.5's prompt) | chat (a model with effort levels, such as Qwen4)
+think_effort = "high"       # chat route only: the effort when the worker thinks; thinking off is always none
 
 [scout]
-# model = "qwen/qwen3.5-9b"   # default: the worker's, on the raw route with thinking off
+# model = "qwen/qwen3.5-9b"   # default: the worker's, thinking off on the worker's route
 # effort = "low"              # only for a model that honors reasoning_effort
 
 [compact]
 at = 48000                  # fold the conversation once the worker's context reaches this; 0 never
-window = 65536              # the worker's context window
+window = 65536              # the worker's context window, as LM Studio loaded it; raise both after a larger load
 
 [vision]
 # model = "qwen/qwen3.8-27b"  # the model that looks at images for see_image; default: the planner's
@@ -512,8 +536,7 @@ window actually needs it.
 
 ## Images
 
-The worker runs on the raw completions route, which can't carry images. So
-`see_image` sends a picture to a vision model on the chat route and brings
+The worker's messages carry only text, on either route. So `see_image` sends a picture to a vision model on the chat route and brings
 back a written description, or the answer to a question about the picture.
 The models above are all vision models, and Weft uses the planner's unless
 `[vision]` names another.

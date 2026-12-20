@@ -2,10 +2,11 @@
 //!
 //! * [`chat::ChatModel`]: the OpenAI-style `/v1/chat/completions` route. LM Studio
 //!   renders the prompt, applies the model's reasoning-effort setting and hands
-//!   back structured tool calls. Used for the planner.
+//!   back structured tool calls. Used for the planner, and for the worker when
+//!   its model's template has effort levels (Qwen4: `none` switches thinking off).
 //! * [`raw::RawModel`]: the `/v1/completions` route with the prompt rendered here,
-//!   Qwen's own format. The only way to switch a model's thinking off when LM
-//!   Studio does not expose the switch. Used for the worker.
+//!   Qwen 3.5's own format. The only way to switch a model's thinking off when LM
+//!   Studio does not expose the switch. The worker's route by default.
 //!
 //! Both stream [`StreamEvent`]s into a channel, so the terminal can draw the
 //! reasoning and text as they arrive and act on each tool call.
@@ -55,20 +56,28 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
-/// How hard the planner thinks. LM Studio maps these onto the model's template.
+/// How hard a model thinks. LM Studio maps these onto the model's template.
+/// Which levels a model has is up to its template: the Qwen 3.5 27B declares
+/// low, medium and xhigh; Qwen4 declares off, low, high and xhigh. `none` is
+/// LM Studio's name for off (it refuses "off"), and the config takes either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    #[serde(alias = "off")]
+    None,
     Low,
     Medium,
+    High,
     Xhigh,
 }
 
 impl Effort {
     pub fn as_str(self) -> &'static str {
         match self {
+            Effort::None => "none",
             Effort::Low => "low",
             Effort::Medium => "medium",
+            Effort::High => "high",
             Effort::Xhigh => "xhigh",
         }
     }
@@ -78,6 +87,9 @@ impl Effort {
     }
     pub fn medium() -> Self {
         Effort::Medium
+    }
+    pub fn high() -> Self {
+        Effort::High
     }
     pub fn xhigh() -> Self {
         Effort::Xhigh
@@ -274,6 +286,23 @@ fn usage_of(v: &Value) -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effort_takes_off_as_none_and_sends_none() {
+        #[derive(Deserialize)]
+        struct E {
+            e: Effort,
+        }
+        for (text, want) in [
+            ("off", Effort::None),
+            ("none", Effort::None),
+            ("high", Effort::High),
+        ] {
+            let got: E = toml::from_str(&format!("e = \"{text}\"")).unwrap();
+            assert_eq!(got.e, want);
+        }
+        assert_eq!(Effort::None.as_str(), "none");
+    }
 
     #[test]
     fn reads_both_error_shapes() {

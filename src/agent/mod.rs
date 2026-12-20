@@ -36,6 +36,10 @@ pub enum Role {
 pub trait Model: Send + Sync {
     async fn stream(&self, req: &Request, tx: &Sender) -> Result<Reply, LmError>;
     fn name(&self) -> &str;
+    /// The reasoning effort it asks for: only the chat route carries one.
+    fn effort(&self) -> Option<crate::lm::Effort> {
+        None
+    }
 }
 
 #[async_trait]
@@ -45,6 +49,9 @@ impl Model for ChatModel {
     }
     fn name(&self) -> &str {
         &self.endpoint.model
+    }
+    fn effort(&self) -> Option<crate::lm::Effort> {
+        self.effort
     }
 }
 
