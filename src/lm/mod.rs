@@ -123,6 +123,15 @@ pub struct Request {
     pub max_tokens: u32,
 }
 
+/// Whether a streamed choice ended at `max_tokens` rather than on its own:
+/// the OpenAI-style `finish_reason` of "length", which both routes report.
+pub fn stopped_at_limit(choice: &serde_json::Value) -> bool {
+    choice
+        .get("finish_reason")
+        .and_then(serde_json::Value::as_str)
+        == Some("length")
+}
+
 /// What a finished turn amounts to, built from the stream.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reply {
@@ -130,6 +139,9 @@ pub struct Reply {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
+    /// The model ran into `max_tokens` before it finished: the answer stops
+    /// mid-way, and any tool call it was writing is lost.
+    pub cut_off: bool,
 }
 
 impl Reply {

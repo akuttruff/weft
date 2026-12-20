@@ -143,7 +143,9 @@ to the end, and alt-b and alt-f move by a word.
    that nothing is left on the old version.
 
    If a plan leaves out the first part, Weft asks for it again, once. If the
-   planner runs out of look-arounds, it writes the plan from what it has. On
+   planner runs out of look-arounds, it writes the plan from what it has. The
+   planner may write up to 16,000 tokens, thinking included, and a plan that
+   still stops at that limit is asked for again, shorter, once. On
    screen you see your part of the plan; the worker's part is folded into one
    line, and `/steps` opens it.
 

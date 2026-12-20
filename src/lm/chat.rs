@@ -55,6 +55,7 @@ impl ChatModel {
                     let _ = tx.try_send(evt);
                 }
             }
+            reply.cut_off |= super::stopped_at_limit(choice);
             if choice
                 .get("finish_reason")
                 .and_then(Value::as_str)
@@ -361,6 +362,21 @@ mod tests {
             delta_events(&d, &mut calls),
             vec![StreamEvent::Text("\n\n".into())]
         );
+    }
+
+    #[test]
+    fn a_reply_that_hit_the_limit_is_marked_cut_off() {
+        use crate::lm::stopped_at_limit;
+        assert!(stopped_at_limit(
+            &json!({"delta": {}, "finish_reason": "length"})
+        ));
+        assert!(!stopped_at_limit(
+            &json!({"delta": {}, "finish_reason": "stop"})
+        ));
+        assert!(!stopped_at_limit(
+            &json!({"delta": {}, "finish_reason": "tool_calls"})
+        ));
+        assert!(!stopped_at_limit(&json!({"delta": {"content": "x"}})));
     }
 
     #[test]

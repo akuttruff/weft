@@ -79,6 +79,9 @@ impl RawModel {
             if let Some(usage) = usage_of(&v) {
                 reply.usage = usage;
             }
+            if let Some(choice) = v.pointer("/choices/0") {
+                reply.cut_off |= super::stopped_at_limit(choice);
+            }
             if let Some(text) = v.pointer("/choices/0/text").and_then(Value::as_str) {
                 for evt in parser.push(text) {
                     reply.take(&evt);

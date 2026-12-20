@@ -67,6 +67,8 @@ pub struct Outcome {
     pub touched: Vec<String>,
     /// Shell lines run with `bash` that exited 0, in order.
     pub ran: Vec<String>,
+    /// The closing answer stopped at the output limit, unfinished.
+    pub cut_off: bool,
 }
 
 pub struct Worker<'a> {
@@ -92,6 +94,8 @@ pub struct Worker<'a> {
     /// task otherwise reads its whole history on every turn, each one slower
     /// than the last. 0 folds only at the ceiling.
     pub fold_at: u32,
+    /// The most a single turn may write, thinking included.
+    pub max_tokens: u32,
     /// At the round cap, ask for a report and end well rather than fail.
     /// The scout keeps the failure: a wrong answer is worse than none.
     pub wrap_up: bool,
@@ -123,6 +127,7 @@ impl<'a> Worker<'a> {
             window: crate::config::DEFAULT_WINDOW,
             digest: None,
             fold_at: 0,
+            max_tokens: MAX_TOKENS,
             wrap_up: true,
             wrap_up_prompt: super::prompts::WRAP_UP,
         }
@@ -164,6 +169,12 @@ impl<'a> Worker<'a> {
         self
     }
 
+    /// The most one turn may write; a plan or a review needs more than a step.
+    pub fn max_tokens(mut self, tokens: u32) -> Self {
+        self.max_tokens = tokens;
+        self
+    }
+
     /// Fold the task's earlier rounds at this many prompt tokens; 0 never early.
     pub fn fold_at(mut self, tokens: u32) -> Self {
         self.fold_at = tokens;
@@ -194,7 +205,7 @@ impl Worker<'_> {
             let req = Request {
                 messages: messages.clone(),
                 tools: tools.clone(),
-                max_tokens: MAX_TOKENS,
+                max_tokens: self.max_tokens,
             };
             let mut reply = self.turn(&req).await?;
             // Nothing at all back (a model still loading, a stream that closed
@@ -219,6 +230,7 @@ impl Worker<'_> {
 
             if reply.tool_calls.is_empty() {
                 outcome.answer = reply.content.trim().to_string();
+                outcome.cut_off = reply.cut_off;
                 return Ok(outcome);
             }
 
@@ -287,7 +299,7 @@ impl Worker<'_> {
             // When nothing is left to drop, the task's earlier rounds are
             // folded into a progress note; without a model for that, the task
             // stops rather than failing on the server.
-            let ceiling = self.window.saturating_sub(MAX_TOKENS + MARGIN);
+            let ceiling = self.window.saturating_sub(self.max_tokens + MARGIN);
             let prompt = reply.usage.prompt_tokens;
             if self.fold_at > 0
                 && prompt >= next_fold
@@ -382,10 +394,11 @@ impl Worker<'_> {
         let req = Request {
             messages: messages.clone(),
             tools: Vec::new(),
-            max_tokens: MAX_TOKENS,
+            max_tokens: self.max_tokens,
         };
         let reply = self.turn(&req).await?;
         outcome.usage = add(outcome.usage, reply.usage);
+        outcome.cut_off = reply.cut_off;
         outcome.answer = if reply.content.trim().is_empty() {
             "(paused: the rounds are spent; say \"continue\" to go on)".to_string()
         } else {

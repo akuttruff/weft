@@ -39,6 +39,9 @@ pub fn step_message(n: usize, of: usize, step: &str) -> String {
     )
 }
 
+/// Sent when a plan ran past the output limit and stopped mid-way.
+pub const PLAN_CUT_OFF: &str = "Your plan was cut off: it ran past the length limit before it ended. Write the whole plan out again from the top, in the same shape, and make it fit: think less before writing, keep each step to what the worker needs, and do not repeat detail across sections.";
+
 /// Prefixed to the task when the planner has written a plan.
 pub const WORKER_WITH_PLAN: &str = "\
 The plan below opens with what the person expects, in their terms, and what they agreed to under `## Choices to confirm`: hold to that. Follow its `## Steps` one by one. If a step turns out wrong once you see the code, say so in your answer and do the nearest right thing rather than forcing it. Each line under `## Done when` needs a test that drives it through the real path the user would take (the same function that handles their request, with the same kind of input), not a shortcut built for the test; write those early, since they show what the plan missed. The plan carries what any screenshots show; look again only for a detail it lacks. If the plan has `## Searched for`, every place it lists follows the change; search again when you are done, in case one was missed. A test for a change must fail without it: check against the code as it was, not only that it passes now. Change an existing test's expected value only when the request changes it, never to make a test pass.";

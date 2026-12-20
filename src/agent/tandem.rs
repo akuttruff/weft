@@ -27,6 +27,11 @@ const CHECK_FIXES: usize = 3;
 /// Lines of a check's output passed on: the end, where the failures and the
 /// summary are.
 const CHECK_LINES: usize = 80;
+/// The most the planner or reviewer may write in one turn, thinking
+/// included. A plan for a big task, thought through at medium effort, ran
+/// past the worker's 8,000 and stopped mid-step.
+const LOOKER_TOKENS: u32 = 16_000;
+
 /// Tool rounds the reviewer gets to look past the diff.
 const REVIEW_ROUNDS: usize = 6;
 /// A checklist line is cut here, in characters.
@@ -152,8 +157,9 @@ impl Tandem<'_> {
                     Message::System(prompts::PLANNER.into()),
                     Message::User(with_earlier(task, Some(&context))),
                 ];
-                let mut plan = planner.run(&mut convo).await?;
-                out.planner_usage = add(out.planner_usage, plan.usage);
+                let mut plan = self
+                    .whole_plan(&mut planner, &mut convo, &mut out.planner_usage)
+                    .await?;
                 // The person decides from the plan's first part: one that
                 // skipped it is asked for again, once.
                 let missing = missing_sections(&plan.answer);
@@ -166,8 +172,9 @@ impl Tandem<'_> {
                     })
                     .await;
                     convo.push(Message::User(prompts::plan_reshape(&missing)));
-                    plan = planner.run(&mut convo).await?;
-                    out.planner_usage = add(out.planner_usage, plan.usage);
+                    plan = self
+                        .whole_plan(&mut planner, &mut convo, &mut out.planner_usage)
+                        .await?;
                 }
                 self.emit(AgentEvent::Plan {
                     text: plan.answer.clone(),
@@ -200,8 +207,9 @@ impl Tandem<'_> {
                                 convo.push(Message::User(format!(
                                     "The user read the plan and says:\n{notes}\n\nRevise the plan to suit and write it out in full again, in the same shape."
                                 )));
-                                plan = planner.run(&mut convo).await?;
-                                out.planner_usage = add(out.planner_usage, plan.usage);
+                                plan = self
+                                    .whole_plan(&mut planner, &mut convo, &mut out.planner_usage)
+                                    .await?;
                                 self.emit(AgentEvent::Plan {
                                     text: plan.answer.clone(),
                                 })
@@ -770,9 +778,41 @@ impl Tandem<'_> {
         let mut looker = Worker::new(model, registry, self.ctx, &Yes, self.events.clone())
             .role(role)
             .rounds(max_rounds)
-            .window(self.window);
+            .window(self.window)
+            .max_tokens(LOOKER_TOKENS);
         looker.cancel = self.cancel.clone();
         looker
+    }
+
+    /// One plan from the planner, asked for again, once, when it stops at the
+    /// output limit: a plan cut off mid-step reads as finished on screen, and
+    /// the worker would build from half of it. A second cut-off is shown with
+    /// a note saying so.
+    async fn whole_plan(
+        &self,
+        planner: &mut Worker<'_>,
+        convo: &mut Vec<Message>,
+        usage: &mut Usage,
+    ) -> Result<Outcome, WorkerError> {
+        let plan = planner.run(convo).await?;
+        *usage = add(*usage, plan.usage);
+        if !plan.cut_off {
+            return Ok(plan);
+        }
+        self.emit(AgentEvent::Note {
+            text: "the plan was cut off at the length limit; asking for it again, shorter".into(),
+        })
+        .await;
+        convo.push(Message::User(prompts::PLAN_CUT_OFF.into()));
+        let again = planner.run(convo).await?;
+        *usage = add(*usage, again.usage);
+        if again.cut_off {
+            self.emit(AgentEvent::Note {
+                text: "the plan was cut off again; it ends mid-way, so send it back or stop".into(),
+            })
+            .await;
+        }
+        Ok(again)
     }
 
     async fn phase(&self, name: &str) {
@@ -2358,6 +2398,72 @@ mod tests {
             }
         }
         assert_eq!(steps, 3);
+    }
+
+    #[tokio::test]
+    async fn a_plan_cut_off_at_the_limit_is_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(dir.path().to_path_buf());
+        let registry = Registry::builtin();
+        let cut = Reply {
+            content: shaped("1. do things\n2. and then the oth"),
+            cut_off: true,
+            ..Default::default()
+        };
+        let planner = Scripted::new(
+            "planner",
+            vec![
+                cut,
+                Scripted::text(&shaped("1. do things\n2. and the other")),
+            ],
+        );
+        // The plan's steps stay open on the checklist, so the worker is sent
+        // back to them a couple of times; that is not what is tested here.
+        let worker = Scripted::new("worker", vec![Scripted::text("Did it."); 3]);
+        let (events, mut rx) = mpsc::channel(64);
+        let mut tandem = Tandem {
+            planner: &planner,
+            reviewer: &planner,
+            worker: &worker,
+            worker_thinking: &worker,
+            registry: &registry,
+            planner_registry: &registry,
+            ctx: &ctx,
+            approver: &Yes,
+            events,
+            cancel: CancellationToken::new(),
+            allowed: HashSet::new(),
+            when: PlanWhen::Always,
+            review_rounds: 0,
+            confirm: Confirm::Never,
+            lead: String::new(),
+            window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
+            digest: None,
+        };
+        let mut messages = vec![Message::System("sys".into())];
+        let out = tandem
+            .run("build it", Mode::Plan, &mut messages)
+            .await
+            .unwrap();
+        // The planner was told why, and the worker built from the whole plan.
+        let asked = planner.seen.lock().unwrap().clone();
+        assert!(asked[1].starts_with("Your plan was cut off"), "{asked:?}");
+        assert!(out.plan.as_deref().unwrap().contains("and the other"));
+        let seen = worker.seen.lock().unwrap().clone();
+        assert!(
+            seen[0].contains("and the other") && !seen[0].contains("the oth\n"),
+            "{}",
+            seen[0]
+        );
+        drop(tandem);
+        let mut noted = false;
+        while let Some(evt) = rx.recv().await {
+            if let AgentEvent::Note { text } = evt {
+                noted |= text.starts_with("the plan was cut off");
+            }
+        }
+        assert!(noted);
     }
 
     #[test]
