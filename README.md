@@ -375,7 +375,7 @@ deploy = "npm run deploy"   # how changes go live; the worker uses it, and "it's
 serve = "npx vite --port {port} --strictPort"  # a dev server the worker may start to look at a change
 app = "http://127.0.0.1:8210"     # the running app, which `live` reads (GET only)
 database = ".data/app.sqlite"     # its SQLite file, which `live` queries read-only
-verify_timeout_s = 300
+verify_timeout_s = 300      # the default, also for a folder with no [[project]]
 notes = """
 - Commits are one line.
 """

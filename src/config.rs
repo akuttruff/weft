@@ -65,7 +65,7 @@ impl Handoff {
 }
 
 /// What weft knows about one project without anything in its repository.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     /// The project's folder; `~/` is the home folder.
@@ -106,6 +106,25 @@ pub struct Project {
 
 fn default_verify_timeout() -> u64 {
     300
+}
+
+/// A folder with no `[[project]]` gets this. Written out rather than derived:
+/// a derived default sets the timeout to 0, and then the checks and the run of
+/// the new tests without the change "time out after 0s" before they start.
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            verify: None,
+            test: None,
+            deploy: None,
+            serve: None,
+            app: None,
+            database: None,
+            verify_timeout_s: default_verify_timeout(),
+            notes: None,
+        }
+    }
 }
 
 /// The model that looks at images for `see_image`: a vision model on the
@@ -342,6 +361,17 @@ think_effort = "low"
         assert_eq!(config.worker.route, Route::Chat);
         assert_eq!(config.worker.think_effort, Effort::Low);
         assert!(toml::from_str::<Config>(&text.replace("\"chat\"", "\"rest\"")).is_err());
+    }
+
+    #[test]
+    fn a_folder_without_a_project_entry_gets_the_same_timeout() {
+        // The bare default, and an entry that names only the path, agree.
+        let listed: Config = toml::from_str(
+            "[lm_studio]\n[planner]\nmodel = \"p\"\n[worker]\nmodel = \"w\"\n[[project]]\npath = \"/x\"\n",
+        )
+        .unwrap();
+        assert_eq!(listed.projects[0].verify_timeout_s, 300);
+        assert_eq!(Project::default().verify_timeout_s, 300);
     }
 
     #[test]
