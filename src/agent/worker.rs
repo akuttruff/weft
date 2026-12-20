@@ -87,6 +87,11 @@ pub struct Worker<'a> {
     /// A small model that can fold this task's earlier rounds into a note
     /// when dropping old results is not enough. None: the task stops instead.
     pub digest: Option<&'a dyn Model>,
+    /// Fold this task's earlier rounds into a note once a turn's prompt
+    /// reaches this many tokens, well before the window's ceiling: a long
+    /// task otherwise reads its whole history on every turn, each one slower
+    /// than the last. 0 folds only at the ceiling.
+    pub fold_at: u32,
     /// At the round cap, ask for a report and end well rather than fail.
     /// The scout keeps the failure: a wrong answer is worse than none.
     pub wrap_up: bool,
@@ -117,6 +122,7 @@ impl<'a> Worker<'a> {
             max_rounds: MAX_ROUNDS,
             window: crate::config::DEFAULT_WINDOW,
             digest: None,
+            fold_at: 0,
             wrap_up: true,
             wrap_up_prompt: super::prompts::WRAP_UP,
         }
@@ -158,6 +164,12 @@ impl<'a> Worker<'a> {
         self
     }
 
+    /// Fold the task's earlier rounds at this many prompt tokens; 0 never early.
+    pub fn fold_at(mut self, tokens: u32) -> Self {
+        self.fold_at = tokens;
+        self
+    }
+
     /// Tools already approved for the session.
     pub fn allowed(mut self, allowed: HashSet<String>) -> Self {
         self.allowed = allowed;
@@ -173,6 +185,10 @@ impl Worker<'_> {
         let tools = self.registry.specs();
         // Where this run's own rounds begin; a fold keeps what came before.
         let own_rounds_from = messages.len();
+        // The next early fold waits until the prompt has grown by half the
+        // threshold again, so a fold that could not shrink much is not tried
+        // on every turn after it.
+        let mut next_fold = self.fold_at;
 
         for round in 1..=self.max_rounds {
             let req = Request {
@@ -272,6 +288,36 @@ impl Worker<'_> {
             // folded into a progress note; without a model for that, the task
             // stops rather than failing on the server.
             let ceiling = self.window.saturating_sub(MAX_TOKENS + MARGIN);
+            let prompt = reply.usage.prompt_tokens;
+            if self.fold_at > 0
+                && prompt >= next_fold
+                && (self.window == 0 || prompt < ceiling)
+                && let Some(digest) = self.digest
+            {
+                let folded = Box::pin(super::compact::fold_task(
+                    digest,
+                    self.ctx,
+                    self.events.clone(),
+                    self.cancel.clone(),
+                    messages,
+                    own_rounds_from,
+                    KEEP_MESSAGES,
+                ))
+                .await?;
+                // Too little of this run to fold yet: the next turn tries
+                // again (that costs no model call), and the ceiling's guard
+                // below still holds.
+                if let Some(after) = folded {
+                    self.emit(AgentEvent::Compacted {
+                        before: prompt,
+                        after,
+                        tasks: 0,
+                    })
+                    .await;
+                    next_fold = after.saturating_add(self.fold_at / 2).max(self.fold_at);
+                    continue;
+                }
+            }
             if self.window > 0 && reply.usage.prompt_tokens >= ceiling {
                 let before = reply.usage.prompt_tokens;
                 let mut dropped = drop_old_results(messages, KEEP_RESULTS)
@@ -981,6 +1027,73 @@ mod tests {
         assert!(matches!(&messages[1], Message::User(s) if s == "look around"));
         // The digest saw the early rounds, and the screen heard about the fold.
         assert!(format!("{:?}", digest.seen.lock().unwrap()[0][1]).contains("read_file"));
+        drop(worker);
+        let mut folds = 0;
+        while let Some(evt) = rx.recv().await {
+            if matches!(evt, AgentEvent::Compacted { tasks: 0, .. }) {
+                folds += 1;
+            }
+        }
+        assert_eq!(folds, 1);
+    }
+
+    #[tokio::test]
+    async fn a_long_task_folds_at_the_threshold_well_under_the_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let registry = Registry::builtin();
+        let ctx = Ctx::new(dir.path().to_path_buf());
+        let sized = |n: u32| Reply {
+            tool_calls: vec![call("c", "read_file", json!({"path": "a.txt"}))],
+            usage: Usage {
+                prompt_tokens: n,
+                completion_tokens: 1,
+                reasoning_tokens: 0,
+            },
+            ..Default::default()
+        };
+        // The window is large: the ceiling is never near. The first turn
+        // over 10,000 tokens comes too early to fold anything and is let be;
+        // the next folds, once; the turn after it is small again and does not
+        // fold a second time.
+        let model = Scripted {
+            replies: Mutex::new(vec![
+                sized(2_000),
+                sized(10_200),
+                sized(10_400),
+                sized(10_500),
+                sized(3_000),
+                Reply {
+                    content: "Finished.".into(),
+                    ..Default::default()
+                },
+            ]),
+            seen: Mutex::new(vec![]),
+        };
+        let digest = Scripted {
+            replies: Mutex::new(vec![Reply {
+                content: "- a.txt read; nothing changed yet.".into(),
+                ..Default::default()
+            }]),
+            seen: Mutex::new(vec![]),
+        };
+        let (events, mut rx) = mpsc::channel(64);
+        let mut worker = Worker::new(&model, &registry, &ctx, &Yes, events)
+            .window(131_072)
+            .fold_at(10_000)
+            .digest(Some(&digest));
+        let mut messages = vec![
+            Message::System("sys".into()),
+            Message::User("look around".into()),
+        ];
+        let out = worker.run(&mut messages).await.unwrap();
+        assert_eq!(out.answer, "Finished.");
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s.starts_with("## Progress so far"))),
+            "a progress note replaced the early rounds"
+        );
         drop(worker);
         let mut folds = 0;
         while let Some(evt) = rx.recv().await {

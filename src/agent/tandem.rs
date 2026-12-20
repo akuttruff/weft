@@ -95,6 +95,9 @@ pub struct Tandem<'a> {
     pub lead: String,
     /// The worker's context window, for the in-task guard.
     pub window: u32,
+    /// Fold a long task's earlier rounds at this many prompt tokens (the
+    /// config's `[compact] at`); 0 folds only near the window's ceiling.
+    pub fold_at: u32,
     /// The model that folds a long task's earlier rounds into a note.
     pub digest: Option<&'a dyn Model>,
 }
@@ -252,47 +255,20 @@ impl Tandem<'_> {
         // A plan with a `## Tasks` section runs as rounds: the worker does
         // one, answers, and gets the next, so each starts with a fresh look
         // at the code and the window is trimmed between them.
-        if steps.len() >= 2 {
-            for (i, step) in steps.iter().enumerate() {
-                self.mark(i, step, Status::InProgress).await;
-                self.emit(AgentEvent::Step {
-                    n: i + 1,
-                    of: steps.len(),
-                    text: step.clone(),
-                })
-                .await;
-                if i > 0 {
-                    messages.push(Message::User(prompts::step_message(
-                        i + 1,
-                        steps.len(),
-                        step,
-                    )));
-                } else if let Some(Message::User(first)) = messages.last_mut() {
-                    first.push_str("\n\n");
-                    first.push_str(&prompts::step_message(1, steps.len(), step));
-                }
-                let step_from = messages.len();
-                let done = self.work(self.worker, messages).await?;
-                out.take(&done);
-                self.mark(i, step, Status::Done).await;
-                // A finished round's steps fold into a note before the next
-                // begins, so the window carries a summary of each round, not
-                // its every read and edit. The round's answer stays.
-                if i + 1 < steps.len()
-                    && let Some(digest) = self.digest
-                {
-                    let _ = super::compact::fold_task(
-                        digest,
-                        self.ctx,
-                        self.events.clone(),
-                        self.cancel.clone(),
-                        messages,
-                        step_from,
-                        1,
-                    )
-                    .await;
-                }
-            }
+        //
+        // "continue" after a stop gets the same: the steps an earlier task
+        // left open run as rounds. Without that, the rest of a big job ran as
+        // one long loop, reading its whole history on every turn, until the
+        // round cap.
+        let rounds: Vec<(usize, String)> = if steps.len() >= 2 {
+            steps.iter().cloned().enumerate().collect()
+        } else if plan.is_none() && is_carry_on(task) {
+            open_rounds(&todos_at_start)
+        } else {
+            Vec::new()
+        };
+        if rounds.len() >= 2 {
+            self.run_rounds(&rounds, messages, &mut out).await?;
             // The rounds are ticked off as they end; the tests the plan's
             // `Done when` asks for may still be open.
             self.carry_on(self.worker, messages, &todos_at_start, &mut out)
@@ -637,6 +613,54 @@ impl Tandem<'_> {
     }
 
     /// Set the status of step `i`, `step`, when the list still has it there.
+    /// Run each step as a round of its own: the worker does one, answers,
+    /// and gets the next. A finished round's reads and edits fold into a note
+    /// before the next begins, so the window carries a summary of each round.
+    /// `i` is each step's place on the checklist, to tick it off.
+    async fn run_rounds(
+        &mut self,
+        rounds: &[(usize, String)],
+        messages: &mut Vec<Message>,
+        out: &mut TandemOutcome,
+    ) -> Result<(), WorkerError> {
+        let of = rounds.len();
+        for (k, (i, step)) in rounds.iter().enumerate() {
+            self.mark(*i, step, Status::InProgress).await;
+            self.emit(AgentEvent::Step {
+                n: k + 1,
+                of,
+                text: step.clone(),
+            })
+            .await;
+            if k > 0 {
+                messages.push(Message::User(prompts::step_message(k + 1, of, step)));
+            } else if let Some(Message::User(first)) = messages.last_mut() {
+                first.push_str("\n\n");
+                first.push_str(&prompts::step_message(1, of, step));
+            }
+            let step_from = messages.len();
+            let done = self.work(self.worker, messages).await?;
+            out.take(&done);
+            self.mark(*i, step, Status::Done).await;
+            // The round's answer stays; its reads and edits are folded.
+            if k + 1 < of
+                && let Some(digest) = self.digest
+            {
+                let _ = super::compact::fold_task(
+                    digest,
+                    self.ctx,
+                    self.events.clone(),
+                    self.cancel.clone(),
+                    messages,
+                    step_from,
+                    1,
+                )
+                .await;
+            }
+        }
+        Ok(())
+    }
+
     async fn mark(&self, i: usize, step: &str, status: Status) {
         let mut list = self.todos();
         if let Some(t) = list.get_mut(i)
@@ -727,6 +751,7 @@ impl Tandem<'_> {
         )
         .allowed(std::mem::take(&mut self.allowed))
         .window(self.window)
+        .fold_at(self.fold_at)
         .digest(self.digest);
         worker.cancel = self.cancel.clone();
         let result = worker.run(messages).await;
@@ -810,6 +835,35 @@ fn unproven_live(answer: &str, ran: &[String], deploy: Option<&str>) -> Option<S
         Some(d) => format!("the answer says the change is live, but `{d}` never ran"),
         None => "the answer says the change is live, but no deploy or restart command ran".into(),
     })
+}
+
+/// A task that only says to go on with what is open: "continue", "resume",
+/// the words weft itself suggests. Anything more is a new request, which may
+/// be about something else entirely and is not forced through the checklist.
+fn is_carry_on(task: &str) -> bool {
+    let t = task
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .trim()
+        .to_lowercase();
+    matches!(
+        t.as_str(),
+        "continue" | "resume" | "carry on" | "keep going" | "go on" | "go ahead" | "proceed"
+    )
+}
+
+/// The steps an earlier task left open, as rounds, with their places on the
+/// checklist. The `Test:` and `Fix:` lines are not rounds of their own: the
+/// worker is sent back to them once the rounds are done.
+fn open_rounds(todos: &[Todo]) -> Vec<(usize, String)> {
+    todos
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.is_open() && !t.text.starts_with(todo::TEST) && !t.text.starts_with(todo::FIX)
+        })
+        .map(|(i, t)| (i, t.text.clone()))
+        .collect()
 }
 
 /// The numbered lines under a plan's `## Tasks` heading, if it has one.
@@ -1427,6 +1481,7 @@ mod tests {
             review_rounds: 2,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
             confirm: Confirm::Asked,
         };
@@ -1544,6 +1599,7 @@ mod tests {
             confirm: Confirm::Asked,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![];
@@ -1590,6 +1646,7 @@ mod tests {
             confirm: Confirm::Asked,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![
@@ -1748,6 +1805,7 @@ mod tests {
             confirm: Confirm::Never,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -1849,6 +1907,7 @@ mod tests {
             confirm: Confirm::Never,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -1956,6 +2015,7 @@ mod tests {
             confirm: Confirm::Never,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -2039,6 +2099,7 @@ mod tests {
             confirm: Confirm::Never,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -2119,6 +2180,7 @@ mod tests {
             confirm: Confirm::Asked,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -2191,6 +2253,7 @@ mod tests {
             confirm: Confirm::Never,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -2258,6 +2321,7 @@ mod tests {
             confirm: Confirm::Never,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -2294,6 +2358,105 @@ mod tests {
             }
         }
         assert_eq!(steps, 3);
+    }
+
+    #[test]
+    fn only_a_bare_carry_on_word_is_a_carry_on() {
+        for t in [
+            "continue",
+            "Continue.",
+            " resume ",
+            "carry on!",
+            "keep going",
+        ] {
+            assert!(is_carry_on(t), "{t}");
+        }
+        for t in [
+            "continue with the README",
+            "what is left?",
+            "begin again from step one",
+        ] {
+            assert!(!is_carry_on(t), "{t}");
+        }
+    }
+
+    #[tokio::test]
+    async fn continue_runs_the_open_steps_as_rounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(dir.path().to_path_buf());
+        let registry = Registry::builtin();
+        let done = |t: &str| Todo {
+            text: t.into(),
+            status: Status::Done,
+        };
+        let list = vec![
+            done("First piece."),
+            Todo::pending("Second piece."),
+            Todo::pending("Third piece."),
+            Todo::pending(format!("{TEST}it works")),
+        ];
+        let planner = Scripted::new("planner", vec![]);
+        let worker = Scripted::new(
+            "worker",
+            vec![
+                Scripted::text("Did two."),
+                Scripted::text("Did three."),
+                Scripted::text("Tested."),
+                Scripted::text("Tested."),
+            ],
+        );
+        let run = |task: &'static str| {
+            let (ctx, registry, planner, worker) = (&ctx, &registry, &planner, &worker);
+            let list = list.clone();
+            async move {
+                todo::set(ctx, list).await;
+                let (events, _rx) = mpsc::channel(64);
+                let mut tandem = Tandem {
+                    planner,
+                    reviewer: planner,
+                    worker,
+                    worker_thinking: worker,
+                    registry,
+                    planner_registry: registry,
+                    ctx,
+                    approver: &Yes,
+                    events,
+                    cancel: CancellationToken::new(),
+                    allowed: HashSet::new(),
+                    when: PlanWhen::Never,
+                    review_rounds: 0,
+                    confirm: Confirm::Never,
+                    lead: String::new(),
+                    window: crate::config::DEFAULT_WINDOW,
+                    fold_at: 0,
+                    digest: None,
+                };
+                let mut messages = vec![Message::System("sys".into())];
+                tandem.run(task, Mode::Go, &mut messages).await.unwrap();
+            }
+        };
+        run("continue").await;
+        let seen = worker.seen.lock().unwrap().clone();
+        // The two open pieces, one round each; the done one is not redone.
+        assert!(
+            seen[0].contains("## Step 1 of 2\nSecond piece."),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[1].starts_with("## Step 2 of 2\nThird piece."),
+            "{}",
+            seen[1]
+        );
+        assert!(seen.iter().all(|s| !s.contains("First piece.\n\nDo only")));
+
+        // A new request with the same steps open is not forced into rounds.
+        worker.seen.lock().unwrap().clear();
+        *worker.replies.lock().unwrap() =
+            vec![Scripted::text("Answered."), Scripted::text("Answered.")];
+        run("what does the bridge do?").await;
+        let seen = worker.seen.lock().unwrap().clone();
+        assert!(seen.iter().all(|s| !s.contains("## Step")), "{seen:?}");
     }
 
     #[test]
@@ -2456,6 +2619,7 @@ mod tests {
             confirm: Confirm::Asked,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];
@@ -2513,6 +2677,7 @@ mod tests {
             confirm: Confirm::Asked,
             lead: String::new(),
             window: crate::config::DEFAULT_WINDOW,
+            fold_at: 0,
             digest: None,
         };
         let mut messages = vec![Message::System("sys".into())];

@@ -382,6 +382,7 @@ impl Session {
             confirm: self.confirm,
             lead: lead.clone().unwrap_or_default(),
             window: self.window,
+            fold_at: self.compact_at,
             digest: Some(digest.as_ref()),
         };
         let result = tandem.run(task, mode, &mut messages).await;

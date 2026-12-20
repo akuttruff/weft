@@ -236,7 +236,9 @@ is shown them, so "continue" picks up at the first open step.
 planner adds a `## Tasks` section and the worker does the tasks one at a time.
 When a round is done, its reads and edits are condensed into a short summary,
 and the next round starts from that, so a big request doesn't pile up in one
-context window. The review comes once, at the end.
+context window. The review comes once, at the end. If you stop a big task and
+then say "continue" (or "resume", "carry on" or "keep going"), the open steps
+run as rounds the same way, minus the ones already done.
 
 **Approving a plan.** Once the plan is on screen, press enter or type "yes" to
 let the worker start. Type "no" or press esc to stop the task there. Anything
@@ -349,7 +351,7 @@ think_effort = "high"       # chat route only: the effort when the worker thinks
 # effort = "low"              # only for a model that honors reasoning_effort
 
 [compact]
-at = 48000                  # fold the conversation once the worker's context reaches this; 0 never
+at = 48000                  # fold the conversation once the worker's context reaches this, between tasks and within a long one; 0 never
 window = 65536              # the worker's context window, as LM Studio loaded it; raise both after a larger load
 
 [vision]
@@ -405,8 +407,6 @@ question comes up, and a macOS notification follows if it's still waiting
 after 30 seconds. A task that ran for a minute or longer also sends a
 notification when it's done.
 
-The `[approve]` section of the config lists what never needs to ask, naming
-tools directly and shell commands by their first words. `cargo test` lets
 Shift-tab changes how much Weft asks, even in the middle of a task or while a
 question is on the screen. The new mode applies from the next question on,
 and the question already on the screen still waits for your answer, so
@@ -414,6 +414,8 @@ passing through "auto-approve everything" on the way to another mode never
 approves it. Auto-approving everything answers each question "once", so when
 you switch back to asking, the tools that ran in the meantime ask again.
 
+The `[approve]` section of the config lists what never needs to ask, naming
+tools directly and shell commands by their first words. `cargo test` lets
 `cargo test --lib` through, but not `cargo testx`. In a chain joined with
 `&&`, `&`, `;`, `|` or a newline, every part has to match. A command with a
 `$(…)`, a backtick or a `>` in it (other than `2>&1`) always asks, since a
@@ -534,10 +536,13 @@ written by the scout's model. The note covers what was done, which files
 changed and how, decisions made, and loose ends. The latest task stays word for word, and the
 worker carries on from the note. `/compact` does this on demand.
 
-Within a task, as the context window fills up, old tool results and the file
-contents of old edits are dropped first (they're still on disk). If that
-isn't enough, the task's earlier steps are condensed into a progress note
-and the worker carries on. Both of these rewrite earlier messages, which
+Within a task, once a prompt reaches the same `[compact] at` size, the task's
+earlier steps are condensed into a progress note and the worker carries on,
+keeping its last few steps word for word. That keeps a long task's turns
+quick, since each one reads the whole window. Nearer the window's limit, old
+tool results and the file contents of old edits are dropped first (they're
+still on disk), and if that isn't enough, the earlier steps are condensed
+again. Both of these rewrite earlier messages, which
 means part of the prompt has to be processed again, so Weft waits until the
 window actually needs it.
 
