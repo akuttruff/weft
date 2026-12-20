@@ -3,6 +3,8 @@
 
 use super::*;
 
+const ASK_KEYS: &str = "(y) once  (a) always  (n) no";
+
 impl App {
     // ---- Drawing ----------------------------------------------------------------
 
@@ -37,7 +39,22 @@ impl App {
             .border_style(Style::new().dim());
         let inner = block.inner(input);
         frame.render_widget(block, input);
-        let shown = if self.input.is_empty() {
+        let shown = if let Some((_, rest)) = self.ask_split(area.width) {
+            // The question's detail, wrapped to the box: a command the status
+            // line had no room for. The transcript line above has it whole.
+            let mut rows =
+                view::wrap_hanging(&Line::from(rest.to_string()), inner.width as usize, &[]);
+            if rows.len() > inner.height as usize {
+                rows.truncate(inner.height as usize);
+                if let Some(last) = rows.last_mut() {
+                    let text: String = last.spans.iter().map(|s| s.content.as_ref()).collect();
+                    let mut text: String = text.chars().collect();
+                    text.pop();
+                    *last = Line::from(format!("{text}…"));
+                }
+            }
+            Text::from(rows)
+        } else if self.input.is_empty() {
             Text::from(Line::from(vec![
                 Span::styled("> ", Style::new().bold()),
                 Span::styled("What should weft do?", Style::new().dim()),
@@ -88,6 +105,18 @@ impl App {
         frame.set_cursor_position((area.x + 2 + self.input.width() as u16, area.y));
     }
 
+    /// A question too long for the status line, split at its verb: "run"
+    /// stays on the line with the keys, and the command goes in the input box,
+    /// so the keys are never pushed off the edge. `None` when it fits whole.
+    pub(super) fn ask_split(&self, width: u16) -> Option<(&str, &str)> {
+        let (what, _) = self.ask.as_ref()?;
+        let whole = format!("? Allow weft to {what}?  {ASK_KEYS}");
+        if whole.width() <= width as usize {
+            return None;
+        }
+        Some(what.split_once(' ').unwrap_or((what.as_str(), "")))
+    }
+
     pub(super) fn status_line(&self, width: u16) -> Line<'static> {
         if self.plan_ask.is_some() {
             return Line::from(vec![
@@ -100,13 +129,14 @@ impl App {
             ]);
         }
         if let Some((what, _)) = &self.ask {
+            let question = match self.ask_split(width) {
+                Some((verb, _)) => format!("Allow weft to {verb} this?  "),
+                None => format!("Allow weft to {what}?  "),
+            };
             return Line::from(vec![
                 Span::styled("? ", Style::new().fg(Color::Yellow).bold()),
-                Span::styled(
-                    format!("Allow weft to {what}?  "),
-                    Style::new().fg(Color::Yellow),
-                ),
-                Span::styled("(y) once  (a) always  (n) no", Style::new().dim()),
+                Span::styled(question, Style::new().fg(Color::Yellow)),
+                Span::styled(ASK_KEYS, Style::new().dim()),
             ]);
         }
         if let Some(r) = &self.running {

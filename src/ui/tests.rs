@@ -67,7 +67,49 @@ fn an_approval_takes_one_key_and_is_noted() {
     key(&mut app, &tx, KeyCode::Char('a'));
     assert!(app.ask.is_none());
     assert_eq!(answer.blocking_recv().unwrap(), Decision::Always);
-    assert!(pending(&app).contains("edit a.rs? always"));
+    assert!(pending(&app).contains("⎿ allowed for the rest of the session"));
+    assert!(
+        !pending(&app).contains("edit a.rs"),
+        "the tool line already names it"
+    );
+}
+
+#[test]
+fn a_long_question_keeps_its_keys_in_sight() {
+    let (mut app, _tx, _rx) = app();
+    let (reply, _answer) = oneshot::channel();
+    let command = format!("run `cd /somewhere && {}`", "echo step && ".repeat(30));
+    app.on_msg(UiMsg::Ask {
+        what: command.clone(),
+        reply,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+    terminal.draw(|frame| app.render(frame)).unwrap();
+    let rows: Vec<String> = (0..8)
+        .map(|y| {
+            (0..100)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect();
+    let status = rows.iter().find(|r| r.contains("Allow weft")).unwrap();
+    assert!(status.contains("Allow weft to run this?"), "{status}");
+    assert!(status.contains("(n) no"), "the keys fit: {status}");
+    let screen = rows.join("\n");
+    assert!(screen.contains("`cd /somewhere && echo step"), "{screen}");
+    assert!(
+        !screen.contains("What should weft do?"),
+        "no placeholder under a question"
+    );
+
+    // A short one stays whole on the status line.
+    let (mut app, _tx, _rx) = super::tests::app();
+    let (reply, _answer) = oneshot::channel();
+    app.on_msg(UiMsg::Ask {
+        what: "edit a.rs".into(),
+        reply,
+    });
+    assert_eq!(app.ask_split(100), None);
 }
 
 #[test]

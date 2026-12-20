@@ -64,14 +64,16 @@ impl App {
                 _ => None,
             };
             if let Some(d) = decision
-                && let Some((what, reply)) = self.ask.take()
+                && let Some((_, reply)) = self.ask.take()
             {
+                // The tool line just above names what was asked; the answer
+                // is enough here.
                 let word = match d {
-                    Decision::Once => "yes",
-                    Decision::Always => "always",
-                    Decision::No => "no",
+                    Decision::Once => "allowed",
+                    Decision::Always => "allowed for the rest of the session",
+                    Decision::No => "not allowed",
                 };
-                self.push(view::note_line(&format!("  {what}? {word}")));
+                self.push(view::note_line(&format!("  ⎿ {word}")));
                 let _ = reply.send(d);
                 if d == Decision::No && key.code == KeyCode::Char('c') && ctrl {
                     self.stop();

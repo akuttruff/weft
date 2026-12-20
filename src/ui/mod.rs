@@ -526,13 +526,34 @@ impl App {
     /// cursor) loses those lines but keeps the session; the error is shown once.
     fn flush(&mut self, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         let out = std::mem::take(&mut self.out);
+        if out.is_empty() {
+            return Ok(());
+        }
         for block in &out {
             if self.shown.len() == SHOWN_KEPT {
                 self.shown.pop_front();
             }
             self.shown.push_back(block.clone());
         }
-        self.write(terminal, out)
+        self.write(terminal, out)?;
+        // Ratatui redraws only the cells it thinks changed. When the terminal
+        // lays out a line differently from it (a character it draws wider, a
+        // wrap of its own), transcript text can land in the live area's rows,
+        // and a cell ratatui thinks blank is never written: old text shows
+        // through the input box and the footer. So after new lines, the live
+        // area is cleared and the next frame drawn whole. It is eight rows,
+        // sent with the frame, so it does not flicker. (Not `terminal.clear()`:
+        // it asks the terminal where the cursor is, and the answer comes back
+        // as input while keys are being read.)
+        let top = terminal.get_frame().area().y;
+        crossterm::queue!(
+            std::io::stdout(),
+            crossterm::cursor::MoveTo(0, top),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::FromCursorDown)
+        )?;
+        // Both buffers blank: the next draw writes every cell that is not.
+        terminal.swap_buffers();
+        Ok(())
     }
 
     fn write(
